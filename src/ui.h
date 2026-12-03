@@ -37,6 +37,7 @@ void SetFloor(const std::wstring& exe, core::FloorMode mode);
 std::vector<std::wstring> GameFolders();
 void SetGameFolders(const std::vector<std::wstring>& folders);
 void OpenLog();
+void StartFlickerTest();
 void EditList();
 void OpenConfigFolder();
 

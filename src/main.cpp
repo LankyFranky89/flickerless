@@ -25,6 +25,7 @@
 #include "amd.h"
 #include "config.h"
 #include "core.h"
+#include "flicker_test.h"
 #include "lfc.h"
 #include "nvidia.h"
 #include "ui.h"
@@ -65,6 +66,7 @@ enum MenuId : UINT {
     ID_OPEN_LOG,
     ID_EXIT,
     ID_OPEN_WINDOW,
+    ID_FLICKER_TEST,
     // One block of ids per program in the open menu: a floor mode (its enum value) or removing it.
     ID_PROGRAM_BASE = 1000,
 };
@@ -99,6 +101,11 @@ struct App {
     bool lfcBusy = false;               // its helper is running (and may be restarting the driver)
     bool lfcTurningOn = false;          // what the running helper does
     bool balloonReapplies = false;      // a click on the current notification sets the driver setting again
+
+    // the flicker test (flicker_test.h): its window, and what the user chose in it
+    HWND testWindow = nullptr;
+    bool testFix = true;                // the fix on for the test
+    core::FloorMode testMode = core::FloorMode::Steady;
 
     std::wstring lastStatus;            // what was last written to the log about the focused program
     uint64_t settleUntil = 0;           // re-read the focus until then (GetTickCount64)
@@ -355,19 +362,26 @@ std::wstring StatusText(const std::wstring& exe, bool listed) {
     return exe + L": listed, but no display is in VRR mode";
 }
 
+void UpdateTestStatus(bool testing);
+
 void UpdateState() {
     ReadFocus();
     const core::App* app = g.config.FindApp(g.focusedExe);
-    bool listed = app != nullptr;
+    // the flicker test in front, with its fix on, counts as a listed program with its own floor
+    bool testing = g.testWindow && g.focusedWindow == g.testWindow;
+    bool listed = app != nullptr || (testing && g.testFix);
     if (NvidiaFixOn()) {
-        if (listed) g.wantedFloor = app->floor;
+        if (app) g.wantedFloor = app->floor;
+        else if (testing && g.testFix) g.wantedFloor = { g.testMode, 0 };
         DriveHold(g.floorHold, listed, NvidiaEngage, NvidiaRelease);
         // focus went straight to a program with another floor, or its floor was changed in the menu
         if (listed && g.floorHold.Engaged() && g.wantedFloor != g.appliedFloor) NvidiaEngage();
     }
     if (AmdFixOn()) DriveHold(g.amdHold, listed, AmdEngage, AmdRelease);
 
-    std::wstring status = StatusText(g.focusedExe, listed);
+    std::wstring status = StatusText(testing ? L"flicker test" : g.focusedExe, listed);
+    if (testing && !g.testFix) status = L"flicker test: fix off, VRR follows the frame rate";
+    if (g.testWindow) UpdateTestStatus(testing);
     SetTip(std::wstring(kAppName) + L"\n" + status);
     if (status != g.lastStatus) {   // one log line per change, to see afterwards what was done when
         g.lastStatus = status;
@@ -382,6 +396,58 @@ void UpdateState() {
         if (followUp) SetTimer(g.window, kFollowUpTimerId, kFollowUpTimerMs, nullptr);
         else KillTimer(g.window, kFollowUpTimerId);
     }
+}
+
+// What the flicker test shows about what the app does for it.
+void UpdateTestStatus(bool testing) {
+    std::wstring fix, floor, driver;
+    bool held = g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty();
+    if (!testing) fix = L"the test window does not have focus";
+    else if (!g.nvidiaPresent) fix = L"no NVIDIA graphics driver was found, so nothing can be fixed";
+    else if (!g.config.nvidiaFloor) fix = L"the fix is switched off in Settings, so it stays off here too";
+    else if (!g.testFix) fix = held ? L"taking the refresh floor off..." : L"refresh floor off: VRR follows the frame rate, so the panel may flicker";
+    else if (held) fix = L"refresh floor on: " + FloorShortText(g.appliedFloor) + L" while the test has focus";
+    else if (g.floorHold.Pending()) fix = L"putting the refresh floor on...";
+    else fix = L"no display is in G-SYNC mode, so there is nothing to hold (is G-SYNC switched on?)";
+    if (::FloorChoices() && g.testFix) floor = L"Floor: " + FloorShortText({ g.testMode, 0 });
+    if (g.display.modeHz)
+        driver = L"Display: " + std::to_wstring(g.display.modeHz) + L" Hz" +
+                 (g.display.ownMinHz ? L", goes down to " + std::to_wstring(g.display.ownMinHz) + L" Hz by itself" : L"") +
+                 (g.display.vrr ? L", G-SYNC on" : L", G-SYNC looks off");
+    flicker_test::SetStatus(fix, floor, driver);
+}
+
+void StartFlickerTest() {
+    if (!g.nvidiaPresent) Log(L"flicker test: starting without an NVIDIA driver; it can show flicker but not fix it");
+    flicker_test::Start(g.instance, g.window);
+}
+
+// A message from the flicker test's thread.
+void OnFlickerTest(WPARAM code, LPARAM value) {
+    switch (code) {
+    case flicker_test::kStarted:
+        g.testWindow = (HWND)value;
+        g.testFix = true;
+        g.testMode = core::FloorMode::Steady;
+        break;
+    case flicker_test::kEnded: g.testWindow = nullptr; break;
+    case flicker_test::kFix: g.testFix = value != 0; break;
+    case flicker_test::kNextFloor: {
+        // steady, then each floor that changes something on this display, then steady again
+        core::FloorMode order[] = { core::FloorMode::Steady, core::FloorMode::Game, core::FloorMode::Strong };
+        int at = 0;
+        for (int i = 0; i < 3; i++)
+            if (order[i] == g.testMode) at = i;
+        for (int step = 1; step <= 3; step++) {
+            core::FloorMode next = order[(at + step) % 3];
+            if (next == core::FloorMode::Steady || (::FloorChoices() && FloorUseful(next))) { g.testMode = next; break; }
+        }
+        Log(L"flicker test: floor %ls", FloorShortText({ g.testMode, 0 }).c_str());
+        break;
+    }
+    }
+    g.settleUntil = GetTickCount64() + kSettleMs;
+    UpdateState();
 }
 
 // Adds the program to the list, or removes it if it is already there. A program that was
@@ -713,6 +779,7 @@ void ShowMenu() {
     }
     if (g.nvidiaPresent || g.amdPresent || g.lfc.adapters) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
+    AppendMenuW(menu, MF_STRING, ID_FLICKER_TEST, L"Flicker test...");
     AppendMenuW(menu, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     AppendMenuW(menu, MF_STRING, ID_OPEN_LOG, L"Open log");
     AppendMenuW(menu, MF_STRING, ID_EXIT, L"Exit");
@@ -757,6 +824,7 @@ void OnCommand(UINT id) {
     case ID_OPEN_LOG: OpenInNotepad(g.config.logPath); break;
     case ID_EXIT: DestroyWindow(g.window); break;
     case ID_OPEN_WINDOW: ui::Open(g.instance); break;
+    case ID_FLICKER_TEST: StartFlickerTest(); break;
     }
 }
 
@@ -790,6 +858,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_OPEN_WINDOW:
         ui::Open(g.instance);
         return 0;
+    case flicker_test::WM_FLICKER_TEST:
+        OnFlickerTest(wParam, lParam);
+        return 0;
     case WM_COMMAND:
         OnCommand(LOWORD(wParam));
         return 0;
@@ -817,6 +888,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (wParam) ReleaseEverything();   // shutdown or sign-out
         return 0;
     case WM_DESTROY:
+        flicker_test::Stop();
         ui::Close();
         ReleaseEverything();
         Shell_NotifyIconW(NIM_DELETE, &g.tray);
@@ -1047,6 +1119,7 @@ void SetGameFolders(const std::vector<std::wstring>& folders) {
 }
 
 void OpenLog() { OpenInNotepad(g.config.logPath); }
+void StartFlickerTest() { ::StartFlickerTest(); }
 void EditList() { OpenInNotepad(g.config.appsPath); }
 
 void OpenConfigFolder() {

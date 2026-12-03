@@ -43,7 +43,7 @@ enum Kind {
     HitRemoveFolder, // a: folder index
     HitThumb,        // the scroll bar's thumb
 };
-enum Button { BtnRescan, BtnAddFolder, BtnEditList, BtnOpenLog, BtnOpenFolder };
+enum Button { BtnRescan, BtnAddFolder, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest };
 enum Setting { SettingFix, SettingAutostart };
 
 struct Hit {
@@ -662,6 +662,12 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
                             S(110));
     DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, nvidia && host::FixOn(), nvidia, HitToggle, SettingFix, 1);
 
+    card = SettingCard(p, y, left, right, L"Flicker test",
+                       L"A full-screen test that draws at an uneven frame rate over a grey screen, the way games flicker. "
+                       L"Press Space in it to switch the fix on and off and see the difference. Esc ends it.",
+                       S(150));
+    DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Start the test", nullptr, false, HitButton, BtnFlickerTest);
+
     card = SettingCard(p, y, left, right, L"Start with Windows", L"Starts Flickerless in the system tray when you sign in.", S(110));
     DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, AutostartEnabled(), true, HitToggle, SettingAutostart, 1);
 
@@ -880,6 +886,7 @@ void OnClick(const Hit& hit) {
         case BtnEditList: host::EditList(); break;
         case BtnOpenLog: host::OpenLog(); break;
         case BtnOpenFolder: host::OpenConfigFolder(); break;
+        case BtnFlickerTest: host::StartFlickerTest(); break;
         }
         break;
     default: break;

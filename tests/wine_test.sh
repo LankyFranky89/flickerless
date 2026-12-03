@@ -1,5 +1,5 @@
 #!/bin/bash
-# Modified for Flickerless (2026): new names, experimental=1 in the test settings, scenarios 13 and 14.
+# Modified for Flickerless (2026): new names, experimental=1 in the test settings, scenarios 13, 14 and 15.
 # End-to-end test: runs the real Flickerless.exe under Wine against test doubles of the
 # NVIDIA and AMD driver DLLs (tests/mock_*.c) and checks what it did to them.
 # Needs: wine64, xvfb, x86_64-w64-mingw32-gcc. Run from anywhere: bash tests/wine_test.sh
@@ -480,6 +480,32 @@ check "a second start does not run a second copy" [ "$(lines "started:")" = "$be
 check "it brings the running one's window to the front instead" has "$LOG" "window brought to the front"
 stop_tray
 check "closing the app with the window open is clean" has "$LOG" "stopped after"
+fi
+
+if scenario 15; then
+echo "== 15. Flickerless: the flicker test holds the floor while it has focus, and Space switches it"
+testkey() { (cd "$BIN" && wine "C:\\bin\\tool.exe" testkey "$1"); }
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist chrome.exe
+start_tray
+n=$(lines "flicker test: started")
+(cd "$BIN" && wine "C:\\bin\\tool.exe" command 109)   # "Flicker test..." in the tray menu
+wait_for_more "flicker test: started" "$n"; sleep 2
+check "the test runs with tearing allowed, so VRR follows each frame" has "$LOG" "tearing allowed"
+check "with the test in front, the refresh floor goes on" has "$LOG" "focus: flicker test: refresh rate held steady"
+check "the driver holds it" [ "$(floor)" = "16750" ]
+testkey 32; sleep 3
+check "Space switches the fix off for the test" has "$LOG" "focus: flicker test: fix off, VRR follows the frame rate"
+check "and the display gets its own range back" [ "$(floor)" = "20833" ]
+testkey 32; sleep 1.5
+check "Space again puts it back" [ "$(floor)" = "16750" ]
+testkey 50; sleep 0.5
+check "the number keys change the pattern" has "$LOG" "flicker test: pattern Loading-screen bursts"
+testkey 27; sleep 3.5
+check "Esc ends the test" has "$LOG" "flicker test: ended"
+check "and the floor comes off after it" [ "$(floor)" = "20833" ]
+check "the list was never touched by the test" [ "$(grep -vc '^#' "$APPDATA/apps.txt")" = 1 ]
+stop_tray
 fi
 
 kill_wine

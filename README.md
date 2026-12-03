@@ -46,6 +46,28 @@ game's, then the biggest. Nothing is read but file names, sizes and the launcher
 off. Change it with for example `hotkey=Ctrl+Alt+F10` in `settings.ini` and restart the app;
 `hotkey=none` switches it off.
 
+## Flicker test
+
+To check that everything works on your PC: **Settings > Flicker test > Start the test**, or
+*Flicker test...* in the tray menu. It fills the screen with dark grey and draws at a
+deliberately uneven frame rate with Direct3D in flip mode, so G-SYNC follows it the way it
+follows a game.
+
+| Key | |
+| --- | --- |
+| **Space** | The fix on or off for the test (starts on). |
+| **1** to **4** | Pattern: jumping between 20 and 60 fps, loading-screen bursts, steady 30 fps, a slow 40 to 70 fps sweep. |
+| **F** | How far the rate may drop: steady, or the floors for games. |
+| **Up / Down** | Background brightness. Flicker is easiest to see on dark grey. |
+| **H** | Hide the text. **Esc** ends the test. |
+
+The panel shows the frame rate, what Flickerless is doing (*refresh floor on: steady 165 Hz*
+and so on) and what the driver says about the display. **What to expect:** with the fix
+off, a G-SYNC OLED or VA panel flickers in brightness, and its refresh counter (in the
+monitor's menu) jumps around; with the fix on, it stays even and the counter holds still.
+If it does not flicker even with the fix off, check that G-SYNC is on in the NVIDIA Control
+Panel, set to *full screen mode* or *windowed and full screen mode*.
+
 ## Requirements
 
 - Windows 10 or 11, 64-bit.
@@ -119,7 +141,8 @@ bash tests/run.sh
    SDK headers (downloads them).
 3. **End-to-end under Wine:** the real exe against mock driver DLLs, including that the
    experimental fixes stay hidden by default and that the games window finds fake Steam and
-   folder games.
+   folder games, and that the flicker test holds the floor while it has focus and lets Space
+   switch it.
 
 ## Source layout
 
@@ -128,6 +151,7 @@ bash tests/run.sh
 | `src/main.cpp` | The app: tray icon, menu, hotkey, following the focus. |
 | `src/ui.*` | The main window. |
 | `src/games.*`, `src/games_core.h` | Finding installed games and their exe files. |
+| `src/flicker_test.*` | The flicker test. |
 | `src/nvidia.*`, `src/nvidia_abi.h` | NVIDIA refresh floor through NVAPI. |
 | `src/lfc.*` | NVIDIA frame doubling setting (experimental, hidden). |
 | `src/amd.*`, `src/adlx_abi.h` | AMD FreeSync switch through ADLX (experimental, hidden). |
@@ -147,6 +171,7 @@ Compared with VRR De-Flickerer at commit `1a58882`:
 - The AMD and frame doubling fixes hidden unless `experimental=1`.
 - A click on the tray icon opens the window; starting the exe again brings it to the front.
 - First run opens the window and shows a short notification instead of a dialog.
+- A built-in flicker test.
 - A new icon, and new tests.
 
 ## Disclaimer
