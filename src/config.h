@@ -1,4 +1,5 @@
-// Everything the app remembers between runs. Lives in %APPDATA%\VrrDeflicker.
+// Everything the app remembers between runs. Lives in %APPDATA%\Flickerless.
+// Modified for Flickerless: game folders, and the hidden switch for the untested fixes.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -25,6 +26,9 @@ struct Config {
     std::wstring lfcDriver;              // driver version seen at the last check, to notice updates
     std::wstring lfcNoticed;             // driver version for which the user was told the setting is gone
     bool welcomed = false;               // first-run note was shown
+    bool experimental = false;           // "experimental=1": show the fixes not yet tested on real hardware
+                                         // (AMD FreeSync switch, NVIDIA frame doubling setting). Off by default.
+    std::vector<std::wstring> gameFolders;   // the user's own game folders, for the game finder
     core::Hotkey hotkey;                 // adds or removes the focused program; "hotkey=none" switches it off
     bool hotkeyInFile = false;           // settings.ini names a hotkey (if not, it is written there to be found)
 

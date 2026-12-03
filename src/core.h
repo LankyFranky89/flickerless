@@ -1,3 +1,4 @@
+// Modified for Flickerless (2026): the program list names Flickerless.
 // Portable logic with no Windows dependency, so it can be unit-tested anywhere
 // (see tests/core_test.cpp).
 #pragma once
@@ -124,7 +125,7 @@ std::vector<App> ParseAppList(const std::wstring& text, LowerFn lower) {
 // known, the explanation then stays general).
 inline std::wstring FormatAppList(const std::vector<App>& apps, unsigned minHz = 0, unsigned maxHz = 0) {
     std::wstring text =
-        L"# Programs VRR De-Flickerer looks after: one per line, file name only\r\n"
+        L"# Programs Flickerless looks after: one per line, file name only\r\n"
         L"# (for example chrome.exe or MyGame.exe). Lines starting with # are ignored.\r\n"
         L"# Changes are picked up automatically when you save this file.\r\n"
         L"#\r\n"

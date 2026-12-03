@@ -1,5 +1,6 @@
 #!/bin/bash
-# End-to-end test: runs the real VrrDeflicker.exe under Wine against test doubles of the
+# Modified for Flickerless (2026): new names, experimental=1 in the test settings, scenarios 13 and 14.
+# End-to-end test: runs the real Flickerless.exe under Wine against test doubles of the
 # NVIDIA and AMD driver DLLs (tests/mock_*.c) and checks what it did to them.
 # Needs: wine64, xvfb, x86_64-w64-mingw32-gcc. Run from anywhere: bash tests/wine_test.sh
 # ONLY="<numbers>" runs only those scenarios.
@@ -28,11 +29,11 @@ kill_wine() { run "$(dirname "$WINE")/wineserver" -k 2>/dev/null || run wineserv
 echo "== setting up Wine prefix in $WORK"
 wine wineboot -i >/dev/null 2>&1
 SYS32=$WORK/prefix/drive_c/windows/system32
-APPDATA=$WORK/prefix/drive_c/users/tester/AppData/Roaming/VrrDeflicker
+APPDATA=$WORK/prefix/drive_c/users/tester/AppData/Roaming/Flickerless
 VT=$WORK/prefix/drive_c/vrrtest
 BIN=$WORK/prefix/drive_c/bin
 mkdir -p "$VT" "$BIN" "$APPDATA"
-cp VrrDeflicker.exe "$BIN/"
+cp Flickerless.exe "$BIN/"
 for name in flickertest othertest tool; do cp "$T/test_window.exe" "$BIN/$name.exe"; done
 LOG=$APPDATA/log.txt
 
@@ -52,7 +53,7 @@ wait_for_more() {   # wait_for_more "text" <count before>: until the log has mor
 # The log outlives restarts within a scenario, so starting and stopping wait for a new line.
 tray_with() {   # tray_with [VARIABLE=value ...]: starts the tray app and waits until it is up
     local before; before=$(lines "started:")
-    (cd "$BIN" && run "$@" "$WINE" "C:\\bin\\VrrDeflicker.exe" &)
+    (cd "$BIN" && run "$@" "$WINE" "C:\\bin\\Flickerless.exe" &)
     wait_for_more "started:" "$before"; sleep 1
 }
 start_tray() { tray_with; }
@@ -62,7 +63,8 @@ stop_tray() {   # asks the tray app to exit and waits until it has (removing the
     wait_for_more "stopped after" "$before"; sleep 1
 }
 focus() { local exe=$1; shift; (cd "$BIN" && wine "C:\\bin\\$exe" "$@"); }   # focus program.exe <seconds | Nms> [fullscreen] (blocks)
-settings() { printf '[settings]\r\nwelcomed=1\r\n%s\r\n' "$1" > "$APPDATA/settings.ini"; }
+# experimental=1: the AMD and frame doubling fixes are hidden by default, and tested here all the same
+settings() { printf '[settings]\r\nwelcomed=1\r\nexperimental=1\r\n%s\r\n' "$1" > "$APPDATA/settings.ini"; }
 applist() { printf '%s\r\n' "$@" > "$APPDATA/apps.txt"; }
 reset() { rm -f "$VT"/* "$LOG" "$APPDATA/apps.txt" "$APPDATA/settings.ini"; rm -f "$SYS32/nvapi64.dll" "$SYS32/amdadlx64.dll"; }
 floor() { cat "$VT/nvfloor.txt" 2>/dev/null || echo 0; }   # the maximum frame interval the mock driver holds, us (0 = never set)
@@ -367,7 +369,7 @@ helper_done() { local before=$1; wait_for_more "driver setting: helper finished"
 reset; cp "$T/nvapi64.dll" "$SYS32/"
 wine reg delete "$CLASSKEY" /v vrrFrameSplitBehavior /f >/dev/null 2>&1
 settings ""; applist chrome.exe "flickertest.exe 55"
-tray_with VRRDEFLICKER_TEST_VENDOR=0000 VRRDEFLICKER_TEST_ANSWER=no
+tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=no
 check "the adapter and its driver version are in the log" has "$LOG" "frame doubling setting absent (the driver's own)"
 lfc_cmd; sleep 2
 check "the menu item explains first, with what happens to the screen" has "$LOG" "all screens go black for a few seconds"
@@ -375,7 +377,7 @@ check "answering no changes nothing" [ -z "$(value)" ]
 check "and starts no helper" hasnt "$LOG" "helper started"
 stop_tray
 
-tray_with VRRDEFLICKER_TEST_VENDOR=0000 VRRDEFLICKER_TEST_ANSWER=yes
+tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=yes
 n=$(lines "driver setting: helper finished"); lfc_cmd; helper_done "$n"
 check "the helper ran with administrator rights" has "$LOG" "helper started with administrator rights: --lfc-set 80010055"
 check "it wrote the value" [ "$(value)" = "0x80010055" ]
@@ -394,17 +396,17 @@ stop_tray
 
 echo "-- a driver update removed the value"
 wine reg delete "$CLASSKEY" /v vrrFrameSplitBehavior /f >/dev/null 2>&1
-tray_with VRRDEFLICKER_TEST_VENDOR=0000 VRRDEFLICKER_TEST_ANSWER=no
+tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=no
 check "noticed, and offered to set it again" count "$LOG" "that reset \"Fix flicker in games near 60 fps\"" 1
 stop_tray
-tray_with VRRDEFLICKER_TEST_VENDOR=0000 VRRDEFLICKER_TEST_ANSWER=no
+tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=no
 check "but only once for that driver version" count "$LOG" "that reset \"Fix flicker in games near 60 fps\"" 1
 stop_tray
 
 echo "-- undo puts back what was there before"
 # (Wine rebuilds the adapter's key when its desktop starts, so values go in after the start.)
 settings ""; applist chrome.exe
-tray_with VRRDEFLICKER_TEST_VENDOR=0000 VRRDEFLICKER_TEST_ANSWER=yes
+tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=yes
 wine reg add "$CLASSKEY" /v vrrFrameSplitBehavior /t REG_DWORD /d 2147483698 /f >/dev/null 2>&1
 n=$(lines "driver setting: helper finished"); lfc_cmd; helper_done "$n"
 check "set over someone's own value" [ "$(value)" = "0x80010055" ]
@@ -416,12 +418,68 @@ check "the setting is no longer wanted" grep -q "lfcFix=0" "$APPDATA/settings.in
 stop_tray
 wine reg delete "$CLASSKEY" /v vrrFrameSplitBehavior /f >/dev/null 2>&1
 settings "lfcFix=1"; applist chrome.exe
-tray_with VRRDEFLICKER_TEST_VENDOR=0000 VRRDEFLICKER_TEST_ANSWER=yes
+tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=yes
 wine reg add "$CLASSKEY" /v vrrFrameSplitBehavior /t REG_DWORD /d 2147549269 /f >/dev/null 2>&1
 sleep 1
 n=$(lines "driver setting: helper finished"); lfc_cmd; helper_done "$n"
 check "undo of a value set before the app noted one: deleted, back to the driver's own" [ -z "$(value)" ]
 stop_tray
+fi
+
+if scenario 13; then
+echo "== 13. Flickerless: the fixes not yet tested on hardware stay hidden unless experimental=1"
+CLASSKEY='HKLM\System\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
+reset; cp "$T/nvapi64.dll" "$T/amdadlx64.dll" "$SYS32/"
+wine reg delete "$CLASSKEY" /v vrrFrameSplitBehavior /f >/dev/null 2>&1
+printf '[settings]\r\nwelcomed=1\r\namd=1\r\n' > "$APPDATA/settings.ini"; applist flickertest.exe
+tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=yes
+check "the AMD driver is not used, even with amd=1 in the settings" has "$LOG" "nvidia 1 (refresh floor on), amd 0"
+check "the AMD driver library was never loaded" hasnt "$VT/adlx.log" "ADLXInitialize"
+check "the frame doubling setting is not even read" hasnt "$LOG" "driver setting:"
+(cd "$BIN" && wine "C:\\bin\\tool.exe" command 104); sleep 2   # its tray menu item, sent all the same
+check "and its menu command does nothing" hasnt "$LOG" "question:"
+check "nothing was written to the driver's settings" [ -z "$(wine reg query "$CLASSKEY" /v vrrFrameSplitBehavior 2>/dev/null | grep vrrFrame)" ]
+(cd "$BIN" && wine "C:\\bin\\tool.exe" command 103); sleep 1   # the AMD menu item
+check "the AMD menu command does nothing either" hasnt "$VT/adlx.log" "SetEnabled"
+focus flickertest.exe 3
+check "the NVIDIA refresh floor works as before" has "$LOG" "focus: flickertest.exe: refresh rate held steady"
+stop_tray
+check "experimental is not written to the settings when off" hasnt "$APPDATA/settings.ini" "experimental"
+fi
+
+if scenario 14; then
+echo "== 14. Flickerless: the games window finds installed games, and they start switched off"
+C=$WORK/prefix/drive_c
+mkfile() { mkdir -p "$(dirname "$1")"; head -c "${2:-1000}" /dev/zero > "$1"; }
+rm -rf "$C/Steam" "$C/MyGames"
+mkdir -p "$C/Steam/steamapps"
+printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"C:\\\\Steam"\n\t}\n}\n' > "$C/Steam/steamapps/libraryfolders.vdf"
+printf '"AppState"\n{\n\t"appid"\t\t"1332010"\n\t"name"\t\t"Stray"\n\t"installdir"\t\t"Stray"\n}\n' > "$C/Steam/steamapps/appmanifest_1332010.acf"
+mkfile "$C/Steam/steamapps/common/Stray/Stray.exe" 300000
+mkfile "$C/Steam/steamapps/common/Stray/Hk_project/Binaries/Win64/Stray-Win64-Shipping.exe" 9000000
+printf '"AppState"\n{\n\t"appid"\t\t"228980"\n\t"name"\t\t"Steamworks Common Redistributables"\n\t"installdir"\t\t"Shared"\n}\n' > "$C/Steam/steamapps/appmanifest_228980.acf"
+mkfile "$C/Steam/steamapps/common/Shared/_CommonRedist/vcredist_x64.exe"
+wine reg add 'HKCU\Software\Valve\Steam' /v SteamPath /t REG_SZ /d 'c:/steam' /f >/dev/null 2>&1
+mkfile "$C/MyGames/WoW Forever/Wow.exe" 30000000
+mkfile "$C/MyGames/WoW Forever/Launcher.exe" 4000000
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings 'gameFolders=C:\MyGames'; applist chrome.exe
+start_tray
+before=$(lines "games: ")
+(cd "$BIN" && wine "C:\\bin\\tool.exe" command 108)   # "Open Flickerless" in the tray menu
+wait_for_more "game(s) found in" 0
+check "the window opened" has "$LOG" "window opened"
+check "Steam's library was read, without its runtime package" has "$LOG" "games: Steam, 1 library, 1 game(s)"
+check "the game folder was read" has "$LOG" "games: folder C:\\MyGames, 1 game(s)"
+check "both games found" has "$LOG" "games: 2 game(s) found"
+check "games start switched off: nothing was added to the list" [ "$(grep -vc '^#' "$APPDATA/apps.txt")" = 1 ]
+check "the folder is kept in the settings" has "$APPDATA/settings.ini" "gameFolders=C:\\MyGames"
+before=$(lines "started:")
+(cd "$BIN" && run "$WINE" "C:\\bin\\Flickerless.exe"); sleep 2   # started again, from the Start menu say
+check "a second start does not run a second copy" [ "$(lines "started:")" = "$before" ]
+check "it brings the running one's window to the front instead" has "$LOG" "window brought to the front"
+stop_tray
+check "closing the app with the window open is clean" has "$LOG" "stopped after"
 fi
 
 kill_wine

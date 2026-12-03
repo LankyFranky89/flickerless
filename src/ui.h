@@ -1,0 +1,52 @@
+// Flickerless: the main window, in the look of Windows 11. Three pages:
+//   Games     every installed game the finder found (games.h), each with an on/off switch
+//             (off until the user switches it on) and, while on, how far the refresh rate
+//             may drop for it.
+//   Programs  everything else on the fix list (browsers, chat programs, ...).
+//   Settings  the fix itself, start with Windows, the hotkey, game folders, the log.
+// The window only shows and changes the program list and settings; following the focus
+// and the driver work stay in main.cpp, which provides the `host` functions below.
+#pragma once
+#include <windows.h>
+#include <string>
+#include <vector>
+
+#include "core.h"
+
+namespace host {
+
+std::wstring Status();                     // one line: what was found, e.g. "NVIDIA graphics · 165 Hz display"
+bool NvidiaFound();
+bool FixOn();
+void SetFixOn(bool on);
+std::wstring HotkeyText();                 // "Ctrl+Alt+Shift+V", or "" when there is none
+std::vector<core::App> Apps();             // the fix list, re-read if apps.txt was edited
+void Enable(const std::wstring& exe);      // puts a game on the list, with the floor for games
+void Disable(const std::wstring& exe);     // takes a program off the list
+void SwapExe(const std::wstring& from, const std::wstring& to);   // keeps its floor
+bool FloorChoices();                       // an NVIDIA display to offer floors for
+std::wstring FloorShort(const core::Floor& floor);                // "never below 82 Hz"
+
+struct Choice {
+    core::FloorMode mode;
+    std::wstring text;
+};
+std::vector<Choice> Choices(const core::App& app);                // the floors worth offering for it
+void SetFloor(const std::wstring& exe, core::FloorMode mode);
+
+std::vector<std::wstring> GameFolders();
+void SetGameFolders(const std::vector<std::wstring>& folders);
+void OpenLog();
+void EditList();
+void OpenConfigFolder();
+
+}  // namespace host
+
+namespace ui {
+
+void Open(HINSTANCE instance);   // shows the window, or brings it to the front
+void Refresh();                  // the list or settings changed elsewhere (hotkey, tray menu, file edit)
+bool IsOpen();
+void Close();
+
+}  // namespace ui

@@ -1,3 +1,4 @@
+/* Modified for Flickerless (2026): finds the tray app by its new window class. */
 /* Test helper: a plain window that takes the foreground for a number of seconds.
  *   test_window.exe [seconds | Nms] [fullscreen]
  *                                        show a focused window for that long, then exit;
@@ -16,7 +17,7 @@ int main(int argc, char** argv) {
     static const char* kCommands[] = { "hotkey", "quit", "menu", "key", "command" };
     for (int i = 0; argc > 1 && i < 5; i++) {
         if (strcmp(argv[1], kCommands[i])) continue;
-        HWND tray = FindWindowW(L"VrrDeflickerMain", NULL);
+        HWND tray = FindWindowW(L"FlickerlessMain", NULL);
         if (!tray) return 2;
         if (i == 0) PostMessageW(tray, WM_HOTKEY, 1, 0);
         if (i == 1) PostMessageW(tray, WM_CLOSE, 0, 0);

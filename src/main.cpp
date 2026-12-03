@@ -1,5 +1,9 @@
-// VRR De-Flickerer: a tray app that stops the brightness flicker VRR displays (G-SYNC,
+// Flickerless: a tray app that stops the brightness flicker VRR displays (G-SYNC,
 // FreeSync) show while the focused program draws at a low or unsteady frame rate.
+// Based on VRR De-Flickerer by SnakeTech (Apache License 2.0). Modified for Flickerless
+// (LankyFranky89, 2026): new name, a window listing the installed games with an on/off
+// switch each (ui.h, games.h), and the fixes not yet tested on real hardware (AMD, frame
+// doubling) hidden unless settings.ini has experimental=1.
 //
 // While a program on the user's list has focus, the display is kept from following it:
 //   NVIDIA: a refresh floor on the display. G-SYNC stays on, but the panel's refresh rate
@@ -23,17 +27,19 @@
 #include "core.h"
 #include "lfc.h"
 #include "nvidia.h"
+#include "ui.h"
 #include "util.h"
 
 namespace {
 
-const wchar_t* kAppName = L"VRR De-Flickerer";
-const wchar_t* kWindowClass = L"VrrDeflickerMain";
-const wchar_t* kMutexName = L"VrrDeflickerSingleInstance";
+const wchar_t* kAppName = L"Flickerless";
+const wchar_t* kWindowClass = L"FlickerlessMain";
+const wchar_t* kMutexName = L"FlickerlessSingleInstance";
 
 const UINT WM_TRAY = WM_APP + 1;
 const UINT WM_FOCUS_EVENT = WM_APP + 2;
 const UINT WM_LFC_DONE = WM_APP + 3;     // the driver setting helper finished; wParam: lfc::Result
+const UINT WM_OPEN_WINDOW = WM_APP + 4;  // a second start of the exe asks the running one to show its window
 const int kHotkeyId = 1;
 // The app sleeps until Windows reports a focus change. Two timers fill the gaps:
 const UINT_PTR kSafetyTimerId = 1;          // slow and coalescable: edits to apps.txt, anything an event missed
@@ -58,6 +64,7 @@ enum MenuId : UINT {
     ID_AUTOSTART,
     ID_OPEN_LOG,
     ID_EXIT,
+    ID_OPEN_WINDOW,
     // One block of ids per program in the open menu: a floor mode (its enum value) or removing it.
     ID_PROGRAM_BASE = 1000,
 };
@@ -137,13 +144,13 @@ void ShowDialog(const std::wstring& text) {
     MessageBoxW(nullptr, text.c_str(), kAppName, MB_OK | MB_SETFOREGROUND | MB_ICONINFORMATION);
 }
 
-// A question with Yes and No. VRRDEFLICKER_TEST_ANSWER (yes or no) answers it without
+// A question with Yes and No. FLICKERLESS_TEST_ANSWER (yes or no) answers it without
 // showing it, for the end-to-end test.
 bool AskYesNo(const std::wstring& text, bool warning = false) {
     Log(L"question: %ls", text.c_str());
     wchar_t test[8] = L"";
     bool yes;
-    if (GetEnvironmentVariableW(L"VRRDEFLICKER_TEST_ANSWER", test, 8) && test[0]) yes = test[0] == L'y';
+    if (GetEnvironmentVariableW(L"FLICKERLESS_TEST_ANSWER", test, 8) && test[0]) yes = test[0] == L'y';
     else yes = MessageBoxW(nullptr, text.c_str(), kAppName, MB_YESNO | MB_SETFOREGROUND | (warning ? MB_ICONWARNING : MB_ICONQUESTION)) == IDYES;
     Log(L"answer: %ls", yes ? L"yes" : L"no");
     return yes;
@@ -270,6 +277,7 @@ void SetNvidiaFix(bool enabled) {
         g.floorHold.Reset();
         NvidiaRelease();
     }
+    ui::Refresh();
 }
 
 // ---------------------------------------------------------------- AMD: FreeSync switch
@@ -403,6 +411,7 @@ void ToggleProgram(const std::wstring& exe, bool likeGame, bool fromHotkey = fal
     Log(L"%ls %ls%ls", adding ? L"added" : L"removed", exe.c_str(), adding && floor.mode == core::FloorMode::Game ? L" as a game" : L"");
     MessageBeep(adding ? MB_OK : MB_ICONASTERISK);   // audible, because a game may hide notifications
     UpdateState();
+    ui::Refresh();
 
     if (!adding) Notify(exe + L" removed from the list.");
     else if (NvidiaFixOn() && floor.mode == core::FloorMode::Game)
@@ -423,6 +432,7 @@ void SetProgramFloor(const std::wstring& exe, core::FloorMode mode) {
         Log(L"%ls: %ls", exe.c_str(), FloorShortText(app.floor).c_str());
     }
     UpdateState();
+    ui::Refresh();
 }
 
 void OpenInNotepad(const std::wstring& path) {
@@ -432,7 +442,10 @@ void OpenInNotepad(const std::wstring& path) {
 // Runs on either timer: picks up edits to apps.txt and anything no event announced, and
 // drives the engage and release delays.
 void OnTimer(UINT_PTR id) {
-    if (g.config.ReloadAppsIfChanged()) Log(L"app list reloaded, %d programs", (int)g.config.apps.size());
+    if (g.config.ReloadAppsIfChanged()) {
+        Log(L"app list reloaded, %d programs", (int)g.config.apps.size());
+        ui::Refresh();
+    }
     UpdateState();
     if (id == kSafetyTimerId) NvidiaKeep();
 }
@@ -470,7 +483,7 @@ std::vector<std::wstring> ProgramsWithLowFloor() {
 // that is gone (a clean driver install removes it), and offers to set it again, once per
 // driver version.
 void CheckLfc() {
-    if (g.lfcBusy) return;
+    if (!g.config.experimental || g.lfcBusy) return;   // hidden: not yet tested on real hardware
     g.lfc = lfc::Read();
     if (!g.lfc.adapters) return;
     bool save = false;
@@ -518,6 +531,7 @@ void RunLfcHelper(bool on) {
 
 // The menu item: explains what will happen, and asks.
 void OnLfcCommand() {
+    if (!g.config.experimental) return;
     if (g.lfcBusy) { Notify(L"The driver setting is still being changed. This takes a few seconds."); return; }
     g.lfc = lfc::Read();
     if (!g.lfc.adapters) { Notify(L"No NVIDIA graphics card was found, so there is no driver setting to change.", true); return; }
@@ -652,6 +666,9 @@ void ShowMenu() {
     HMENU menu = CreatePopupMenu();
     auto note = [menu](const std::wstring& text) { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, text.c_str()); };
     const auto& apps = g.config.apps;
+    AppendMenuW(menu, MF_STRING, ID_OPEN_WINDOW, L"Open Flickerless (games and settings)");
+    SetMenuDefaultItem(menu, ID_OPEN_WINDOW, FALSE);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     note(L"Watching " + std::to_wstring(apps.size()) + (apps.size() == 1 ? L" program" : L" programs"));
     if (!g.nvidiaPresent && !g.amdPresent) note(L"No NVIDIA or AMD driver found: nothing to fix flicker with");
     if (g.config.hotkey.key && !g.hotkeyOk) note(L"Hotkey " + HotkeyText() + L" is taken by another program");
@@ -731,6 +748,7 @@ void OnCommand(UINT id) {
         UpdateState();
         break;
     case ID_AMD_FIX:
+        if (!g.amdPresent) break;
         SetAmdFix(!g.config.amdFix);
         UpdateState();
         break;
@@ -738,6 +756,7 @@ void OnCommand(UINT id) {
     case ID_AUTOSTART: SetAutostart(!AutostartEnabled()); break;
     case ID_OPEN_LOG: OpenInNotepad(g.config.logPath); break;
     case ID_EXIT: DestroyWindow(g.window); break;
+    case ID_OPEN_WINDOW: ui::Open(g.instance); break;
     }
 }
 
@@ -758,7 +777,8 @@ void ReleaseEverything() {
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_TRAY:
-        if (LOWORD(lParam) == WM_RBUTTONUP || LOWORD(lParam) == WM_LBUTTONUP) ShowMenu();
+        if (LOWORD(lParam) == WM_RBUTTONUP) ShowMenu();
+        if (LOWORD(lParam) == WM_LBUTTONUP) ui::Open(g.instance);   // a click on the icon opens the window
         if (LOWORD(lParam) == NIN_BALLOONUSERCLICK && g.balloonReapplies) {
             g.balloonReapplies = false;
             OnLfcCommand();
@@ -766,6 +786,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_LFC_DONE:
         OnLfcDone((int)wParam);
+        return 0;
+    case WM_OPEN_WINDOW:
+        ui::Open(g.instance);
         return 0;
     case WM_COMMAND:
         OnCommand(LOWORD(wParam));
@@ -784,6 +807,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         UpdateState();
         return 0;
     case WM_DISPLAYCHANGE:
+        ui::Refresh();   // the window shows the display's refresh rate
         SurveyDisplays();
         CheckLfc();   // a driver update restarts the driver, which changes the display mode
         UpdateState();
@@ -793,6 +817,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (wParam) ReleaseEverything();   // shutdown or sign-out
         return 0;
     case WM_DESTROY:
+        ui::Close();
         ReleaseEverything();
         Shell_NotifyIconW(NIM_DELETE, &g.tray);
         PostQuitMessage(0);
@@ -826,30 +851,19 @@ bool CreateTrayWindow() {
     return true;
 }
 
+// First run: the window opens with the games found, and this note says where the app lives.
 void ShowWelcome() {
-    std::wstring text = L"VRR De-Flickerer now runs in the system tray, next to the clock.\n\n";
-    if (g.hotkeyOk)
-        text += L"\x2022 Click into a program or game that flickers and press " + HotkeyText() + L" to add it to the list. "
-                L"Press it again to remove it. A few common programs are on the list already.\n";
-    if (g.nvidiaPresent)
-        text += L"\x2022 NVIDIA card found: while a listed program has focus, the refresh rate is held steady. "
-                L"G-SYNC stays on and the screen does not blank.\n"
-                L"\x2022 Games are treated differently, so they keep VRR: the refresh rate may still follow the game, it just "
-                L"cannot drop low enough to flicker. A program you add while it runs fullscreen is taken for a game. "
-                L"The tray menu shows the choice for every program and lets you change it.\n";
-    if (g.amdPresent)
-        text += L"\x2022 AMD card found: to use the fix, right-click the tray icon and tick \"Fix flicker for listed programs\". "
-                L"FreeSync is then off while a listed program has focus, and the screen may blank briefly at each switch.\n";
-    if (!g.nvidiaPresent && !g.amdPresent)
-        text += L"\x2022 No NVIDIA or AMD graphics driver was found on this PC, so there is nothing to fix flicker with.\n";
-    text += L"\x2022 Right-click the tray icon for the program list and the other options.";
-    ShowDialog(text);
+    std::wstring text = L"Flickerless runs in the system tray, next to the clock. Switch on the games that flicker in its window.";
+    if (g.hotkeyOk) text += L" " + HotkeyText() + L" adds the program in front.";
+    if (!g.nvidiaPresent) text = L"Flickerless runs in the system tray. No NVIDIA graphics driver was found, so there is nothing to fix flicker with.";
+    Notify(text, !g.nvidiaPresent);
 }
 
 // Finds the drivers and puts right whatever an earlier run left behind.
 void StartFixes() {
     g.nvidiaPresent = nvidia::Available();
-    g.amdPresent = AmdAvailable() != 0;
+    // AMD: only with experimental=1, as its FreeSync switch is not yet tested on real hardware
+    g.amdPresent = g.config.experimental && AmdAvailable() != 0;
     Log(L"started: %d programs, nvidia %d (refresh floor %ls), amd %d (FreeSync switch %ls)", (int)g.config.apps.size(),
         g.nvidiaPresent, g.config.nvidiaFloor ? L"on" : L"off", g.amdPresent, g.config.amdFix ? L"on" : L"off");
     if (g.nvidiaPresent && !g.config.nvidiaFloorDisplays.empty()) {
@@ -877,7 +891,16 @@ void LogRunCost() {
 int RunApp() {
     HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        ShowDialog(L"VRR De-Flickerer is already running. Look for its icon in the system tray, next to the clock.");
+        // started again, from the Start menu say: the running one shows its window
+        HWND running = FindWindowW(kWindowClass, nullptr);
+        if (running) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(running, &pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(running, WM_OPEN_WINDOW, 0, 0);
+        } else {
+            ShowDialog(L"Flickerless is already running. Look for its icon in the system tray, next to the clock.");
+        }
         return 0;
     }
     g.config.LoadSettings();
@@ -908,6 +931,7 @@ int RunApp() {
         g.config.welcomed = true;
         g.config.SaveSettings();
         ShowWelcome();
+        ui::Open(g.instance);
     }
 
     MSG message;
@@ -925,6 +949,112 @@ int RunApp() {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------- what the window (ui.h) asks of the app
+
+namespace host {
+
+std::wstring Status() {
+    if (!g.nvidiaPresent) {
+        if (g.amdPresent) return L"AMD graphics found (experimental FreeSync switch, in the tray menu)";
+        return L"No NVIDIA graphics driver found, so there is nothing to fix flicker with";
+    }
+    std::wstring text = L"NVIDIA graphics found";
+    if (g.display.modeHz) {
+        text += L"  \x00B7  " + std::to_wstring(g.display.modeHz) + L" Hz display";
+        if (g.display.ownMinHz) text += L", goes down to " + std::to_wstring(g.display.ownMinHz) + L" Hz by itself";
+        if (!g.display.vrr) text += L"  \x00B7  G-SYNC looks switched off";
+    }
+    if (!g.config.nvidiaFloor) text += L"  \x00B7  the fix is switched off";
+    return text;
+}
+
+bool NvidiaFound() { return g.nvidiaPresent; }
+bool FixOn() { return g.config.nvidiaFloor; }
+
+void SetFixOn(bool on) {
+    SetNvidiaFix(on);
+    UpdateState();
+}
+
+std::wstring HotkeyText() { return g.config.hotkey.key ? ::HotkeyText() : L""; }
+
+std::vector<core::App> Apps() {
+    if (g.config.ReloadAppsIfChanged()) Log(L"app list reloaded, %d programs", (int)g.config.apps.size());
+    return g.config.apps;
+}
+
+void Enable(const std::wstring& exe) {
+    g.config.ReloadAppsIfChanged();
+    if (exe.empty() || g.config.FindApp(exe)) return;
+    core::Floor floor;   // a game keeps VRR above half the full rate, where that changes anything
+    if (::FloorChoices() && FloorUseful(core::FloorMode::Game)) floor.mode = core::FloorMode::Game;
+    g.config.apps.push_back({ exe, floor });
+    g.config.SaveApps();
+    Log(L"added %ls%ls (in the window)", exe.c_str(), floor.mode == core::FloorMode::Game ? L" as a game" : L"");
+    UpdateState();
+}
+
+void Disable(const std::wstring& exe) {
+    g.config.ReloadAppsIfChanged();
+    auto& apps = g.config.apps;
+    size_t before = apps.size();
+    apps.erase(std::remove_if(apps.begin(), apps.end(), [&](const core::App& app) { return app.exe == exe; }), apps.end());
+    if (apps.size() == before) return;
+    g.config.SaveApps();
+    Log(L"removed %ls (in the window)", exe.c_str());
+    UpdateState();
+}
+
+void SwapExe(const std::wstring& from, const std::wstring& to) {
+    g.config.ReloadAppsIfChanged();
+    auto& apps = g.config.apps;
+    if (from == to || to.empty()) return;
+    bool toListed = g.config.FindApp(to) != nullptr;
+    for (size_t i = 0; i < apps.size(); i++) {
+        if (apps[i].exe != from) continue;
+        if (toListed) apps.erase(apps.begin() + (std::ptrdiff_t)i);   // already there with its own floor
+        else apps[i].exe = to;
+        break;
+    }
+    g.config.SaveApps();
+    Log(L"%ls replaced by %ls (in the window)", from.c_str(), to.c_str());
+    UpdateState();
+}
+
+bool FloorChoices() { return ::FloorChoices(); }
+std::wstring FloorShort(const core::Floor& floor) { return FloorShortText(floor); }
+
+std::vector<Choice> Choices(const core::App& app) {
+    std::vector<Choice> choices;
+    if (!::FloorChoices()) return choices;
+    for (core::FloorMode mode : { core::FloorMode::Steady, core::FloorMode::Game, core::FloorMode::Strong }) {
+        bool chosen = app.floor.mode == mode;
+        if (!chosen && mode != core::FloorMode::Steady && !FloorUseful(mode)) continue;   // would change nothing here
+        choices.push_back({ mode, FloorMenuText({ mode, 0 }) });
+    }
+    if (app.floor.mode == core::FloorMode::Custom) choices.push_back({ core::FloorMode::Custom, FloorMenuText(app.floor) });
+    return choices;
+}
+
+void SetFloor(const std::wstring& exe, core::FloorMode mode) { SetProgramFloor(exe, mode); }
+
+std::vector<std::wstring> GameFolders() { return g.config.gameFolders; }
+
+void SetGameFolders(const std::vector<std::wstring>& folders) {
+    g.config.gameFolders = folders;
+    g.config.SaveSettings();
+}
+
+void OpenLog() { OpenInNotepad(g.config.logPath); }
+void EditList() { OpenInNotepad(g.config.appsPath); }
+
+void OpenConfigFolder() {
+    std::wstring folder = g.config.iniPath.substr(0, g.config.iniPath.find_last_of(L'\\'));
+    ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+}  // namespace host
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     g.instance = instance;

@@ -1,3 +1,4 @@
+// Modified for Flickerless (2026): test variable renamed to FLICKERLESS_TEST_VENDOR.
 #include "lfc.h"
 #include "core.h"
 #include "util.h"
@@ -16,10 +17,10 @@ const wchar_t* kValueName = L"vrrFrameSplitBehavior";
 const GUID kDisplayClass = { 0x4d36e968, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 } };
 
 // The vendor id the adapters are matched by. NVIDIA's is 10DE. The end-to-end test runs on
-// Wine's emulated adapter, whose id it passes in VRRDEFLICKER_TEST_VENDOR.
+// Wine's emulated adapter, whose id it passes in FLICKERLESS_TEST_VENDOR.
 std::wstring VendorTag() {
     wchar_t test[16] = L"";
-    if (GetEnvironmentVariableW(L"VRRDEFLICKER_TEST_VENDOR", test, 16) && test[0]) return std::wstring(L"VEN_") + test;
+    if (GetEnvironmentVariableW(L"FLICKERLESS_TEST_VENDOR", test, 16) && test[0]) return std::wstring(L"VEN_") + test;
     return L"VEN_10DE";
 }
 

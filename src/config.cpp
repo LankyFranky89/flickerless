@@ -1,3 +1,4 @@
+// Modified for Flickerless (LankyFranky89, 2026): own folder name, game folders, experimental switch.
 #include "config.h"
 #include "core.h"
 #include "util.h"
@@ -16,7 +17,7 @@ static const wchar_t* kDefaultApps[] = {
 void Config::InitPaths() {
     wchar_t appData[MAX_PATH] = L".";
     SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData);
-    std::wstring dir = std::wstring(appData) + L"\\VrrDeflicker";
+    std::wstring dir = std::wstring(appData) + L"\\Flickerless";
     CreateDirectoryW(dir.c_str(), nullptr);
     appsPath = dir + L"\\apps.txt";
     iniPath = dir + L"\\settings.ini";
@@ -27,9 +28,9 @@ void Config::LoadSettings() {
     const wchar_t* ini = iniPath.c_str();
     auto number = [ini](const wchar_t* key, int fallback) { return (int)GetPrivateProfileIntW(kSection, key, fallback, ini); };
     auto text = [ini](const wchar_t* key) {
-        wchar_t value[1024] = L"";
-        GetPrivateProfileStringW(kSection, key, L"", value, 1024, ini);
-        return std::wstring(value);
+        std::vector<wchar_t> value(16384, L'\0');   // room for many game folders
+        GetPrivateProfileStringW(kSection, key, L"", value.data(), (DWORD)value.size(), ini);
+        return std::wstring(value.data());
     };
     nvidiaFloor = number(L"nvidiaFloor", 1) != 0;
     nvidiaFloorDisplays = core::ParseIds(text(L"nvidiaFloorHeld"));
@@ -41,6 +42,20 @@ void Config::LoadSettings() {
     lfcDriver = text(L"lfcDriver");
     lfcNoticed = text(L"lfcNoticed");
     welcomed = number(L"welcomed", 0) != 0;
+    experimental = number(L"experimental", 0) != 0;
+    gameFolders.clear();
+    {
+        // one folder after another, separated by '|', which no path can contain
+        std::wstring all = text(L"gameFolders");
+        size_t pos = 0;
+        while (pos <= all.size()) {
+            size_t end = all.find(L'|', pos);
+            if (end == std::wstring::npos) end = all.size();
+            std::wstring folder = core::Trim(all.substr(pos, end - pos));
+            if (!folder.empty()) gameFolders.push_back(folder);
+            pos = end + 1;
+        }
+    }
     std::wstring keys = text(L"hotkey");
     hotkeyInFile = !keys.empty();
     if (!hotkeyInFile) keys = kDefaultHotkey;
@@ -64,6 +79,10 @@ void Config::SaveSettings() const {
     put(L"lfcDriver", lfcDriver);
     put(L"lfcNoticed", lfcNoticed);
     put(L"welcomed", welcomed ? L"1" : L"0");
+    if (experimental) put(L"experimental", L"1");
+    std::wstring folders;
+    for (const std::wstring& folder : gameFolders) folders += (folders.empty() ? L"" : L"|") + folder;
+    put(L"gameFolders", folders);
     put(L"hotkey", core::FormatHotkey(hotkey));
 }
 
@@ -91,7 +110,7 @@ bool Config::ReloadAppsIfChanged() {
 }
 
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* kRunValue = L"VrrDeflicker";
+static const wchar_t* kRunValue = L"Flickerless";
 
 bool AutostartEnabled() {
     HKEY key;

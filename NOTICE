@@ -1,4 +1,16 @@
-VRR De-Flickerer
+Flickerless
+Copyright 2026 LankyFranky89
+
+This product is based on VRR De-Flickerer
 Copyright 2026 SnakeTech
+https://github.com/snaketech-tu/vrr-deflicker
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Changes made for Flickerless (2026): renamed (exe, window, settings folder, autostart
+entry); a new main window in the Windows 11 style that lists the games installed through
+Steam, Epic Games, GOG, the EA app, Ubisoft Connect, the Xbox app and the user's own game
+folders, each with an on/off switch for the fix (src/ui.*, src/games*); the AMD FreeSync
+switch and the NVIDIA frame doubling setting hidden unless settings.ini has experimental=1;
+a new icon; new tests (tests/games_test.cpp, end-to-end scenarios 13 and 14). Files changed
+from the original carry a note saying so.

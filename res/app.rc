@@ -1,4 +1,5 @@
-// Icon, manifest and version info for VrrDeflicker.exe. Paths are relative to the repository root.
+// Modified for Flickerless (2026): new name, copyright note for the original.
+// Icon, manifest and version info for Flickerless.exe. Paths are relative to the repository root.
 #include <winver.h>
 
 1 ICON "res/app.ico"
@@ -14,12 +15,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "VRR De-Flickerer"
-            VALUE "ProductName", "VRR De-Flickerer"
+            VALUE "FileDescription", "Flickerless"
+            VALUE "ProductName", "Flickerless"
             VALUE "FileVersion", "1.0.0"
             VALUE "ProductVersion", "1.0.0"
-            VALUE "OriginalFilename", "VrrDeflicker.exe"
-            VALUE "InternalName", "VrrDeflicker"
+            VALUE "LegalCopyright", "Based on VRR De-Flickerer, Copyright 2026 SnakeTech. Apache License 2.0."
+            VALUE "OriginalFilename", "Flickerless.exe"
+            VALUE "InternalName", "Flickerless"
         END
     END
     BLOCK "VarFileInfo"
