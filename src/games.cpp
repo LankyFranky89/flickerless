@@ -3,6 +3,7 @@
 #include "util.h"
 #include <windows.h>
 #include <shlobj.h>
+#include <cstdio>
 
 namespace games {
 namespace {
@@ -80,6 +81,31 @@ void CollectExes(const std::wstring& root, const std::wstring& relative, int dep
     for (const std::wstring& sub : subfolders) CollectExes(root, sub, depth + 1, out, entries);
 }
 
+// The product name an exe carries in its version information ("World of Warcraft"), or "".
+std::wstring ProductName(const std::wstring& exe) {
+    DWORD ignored = 0, size = GetFileVersionInfoSizeW(exe.c_str(), &ignored);
+    if (!size || size > (1 << 20)) return L"";
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(exe.c_str(), 0, size, data.data())) return L"";
+    struct Translation { WORD language, codePage; } * translations = nullptr;
+    UINT bytes = 0;
+    std::vector<std::wstring> blocks;
+    if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", (void**)&translations, &bytes))
+        for (UINT i = 0; i < bytes / sizeof(Translation); i++) {
+            wchar_t block[64];
+            swprintf(block, 64, L"\\StringFileInfo\\%04x%04x\\ProductName", translations[i].language, translations[i].codePage);
+            blocks.push_back(block);
+        }
+    blocks.push_back(L"\\StringFileInfo\\040904b0\\ProductName");
+    blocks.push_back(L"\\StringFileInfo\\040904e4\\ProductName");
+    for (const std::wstring& block : blocks) {
+        wchar_t* value = nullptr;
+        UINT length = 0;
+        if (VerQueryValueW(data.data(), block.c_str(), (void**)&value, &length) && value && length > 1) return value;
+    }
+    return L"";
+}
+
 // Builds a game from its folder, with `declared` (paths relative to the folder, or full
 // paths inside it) counted as the launcher's choice. False if no usable exe is there.
 bool MakeGame(Source source, std::wstring name, const std::wstring& folderIn, const std::vector<std::wstring>& declared, Game* game) {
@@ -96,9 +122,12 @@ bool MakeGame(Source source, std::wstring name, const std::wstring& folderIn, co
             if (LowerAscii(exe.relative) == rel) exe.declared = true;
     }
     std::wstring folderName = FileName(folder);
-    if (name.empty()) name = folderName;
-    std::vector<ExeFile> ranked = RankExes(exes, name, folderName);
+    std::vector<ExeFile> ranked = RankExes(exes, name.empty() ? folderName : name, folderName);
     if (ranked.empty()) return false;
+    if (name.empty()) {   // a folder of the user's: the exe's own product name, else a tidied folder name
+        std::wstring parent = folder.substr(0, folder.find_last_of(L'\\'));
+        name = GameName(ProductName(folder + L"\\" + ranked[0].relative), folderName, FileName(parent));
+    }
     game->name = name;
     game->source = source;
     game->folder = folder;

@@ -16,5 +16,5 @@ for unit in main config nvidia lfc util games ui flicker_test update; do
 done
 ${CROSS}g++ -municode -mwindows -static -s -o Flickerless.exe \
     $OUT/main.o $OUT/config.o $OUT/nvidia.o $OUT/lfc.o $OUT/util.o $OUT/games.o $OUT/ui.o $OUT/flicker_test.o $OUT/update.o $OUT/amd.o $OUT/app.res.o \
-    -lshell32 -luser32 -ladvapi32 -lsetupapi -lgdiplus -lgdi32 -ldwmapi -lole32 -luuid -ld3d11 -ldxgi -ld2d1 -ldwrite -lwinmm -lwinhttp -lbcrypt
+    -lshell32 -luser32 -ladvapi32 -lsetupapi -lgdiplus -lgdi32 -ldwmapi -lole32 -luuid -ld3d11 -ldxgi -ld2d1 -ldwrite -lwinmm -lwinhttp -lbcrypt -lversion
 echo "built Flickerless.exe"

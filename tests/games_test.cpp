@@ -118,14 +118,23 @@ int main() {
     CHECK(RankExes({ { L"x64\\game.exe", 10 << 20, false }, { L"x86\\game.exe", 9 << 20, false }, { L"other.exe", 1 << 20, false } },
                    L"Game", L"Game").size() == 2);
 
+    // ---- names of games in the user's folders
+    CHECK(GameName(L"World of Warcraft", L"_forever_", L"World of Warcraft") == L"World of Warcraft");
+    CHECK(GameName(L"", L"_forever_", L"World of Warcraft") == L"World of Warcraft (forever)");
+    CHECK(GameName(L"", L"_classic_", L"") == L"classic");
+    CHECK(GameName(L"Unity Player", L"Hollow Knight", L"Games") == L"Hollow Knight");   // the engine's name is not the game's
+    CHECK(GameName(L"Game Launcher", L"Some Game", L"Games") == L"Some Game");
+    CHECK(GameName(L"", L"bbport-windows", L"Games") == L"bbport-windows");
+    CHECK(GameName(L"Celeste ", L"Celeste", L"Games") == L"Celeste");
+
     // ---- tidying
     std::vector<Game> found = {
-        { L"Zeta", Source::Steam, L"C:\\G\\Zeta", { L"zeta.exe" } },
-        { L"alpha", Source::Folder, L"D:\\Mine\\Alpha", { L"alpha.exe" } },
-        { L"Zeta copy", Source::Folder, L"c:\\g\\zeta", { L"zeta.exe" } },   // same folder, found again
-        { L"Empty", Source::Folder, L"D:\\Mine\\Empty", {} },
-        { L"Other", Source::Gog, L"E:\\Other", { L"game.exe" } },
-        { L"Another", Source::Gog, L"E:\\Another", { L"game.exe" } },          // same exe name, still its own game
+        { L"Zeta", Source::Steam, L"C:\\G\\Zeta", { L"zeta.exe" }, {} },
+        { L"alpha", Source::Folder, L"D:\\Mine\\Alpha", { L"alpha.exe" }, {} },
+        { L"Zeta copy", Source::Folder, L"c:\\g\\zeta", { L"zeta.exe" }, {} },   // same folder, found again
+        { L"Empty", Source::Folder, L"D:\\Mine\\Empty", {}, {} },
+        { L"Other", Source::Gog, L"E:\\Other", { L"game.exe" }, {} },
+        { L"Another", Source::Gog, L"E:\\Another", { L"game.exe" }, {} },          // same exe name, still its own game
     };
     Tidy(found);
     CHECK(found.size() == 4);

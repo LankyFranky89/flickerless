@@ -189,6 +189,27 @@ inline std::wstring GamingRootFolder(const std::string& bytes) {
     return NormalizePath(path);
 }
 
+// ---------------------------------------------------------------- naming games in the user's folders
+
+// The name to show for a game in one of the user's folders: the exe's product name where it
+// has a sensible one, else the folder's name. A folder named like "_retail_" or "_forever_"
+// (World of Warcraft's way) is named after the folder it is in: "World of Warcraft (forever)".
+inline std::wstring GameName(const std::wstring& productName, const std::wstring& folderName, const std::wstring& parentName) {
+    std::wstring product = productName;
+    while (!product.empty() && (product.back() == L' ' || product.back() == L'\0')) product.pop_back();
+    std::wstring p = LowerAscii(product);
+    bool generic = product.size() < 2 || product.size() > 60 || Contains(p, L"launcher") || Contains(p, L"setup") ||
+                   Contains(p, L"installer") || Contains(p, L"unity") || Contains(p, L"unreal") || Contains(p, L"bootstrap") ||
+                   Contains(p, L"microsoft") || Contains(p, L"windows") || p == L"game" || p == L"application";
+    if (!generic) return product;
+    std::wstring name = folderName;
+    if (name.size() > 2 && name.front() == L'_' && name.back() == L'_') {
+        std::wstring inner = name.substr(1, name.size() - 2);
+        return parentName.empty() ? inner : parentName + L" (" + inner + L")";
+    }
+    return name;
+}
+
 // ---------------------------------------------------------------- picking a game's exe
 
 // Folders inside a game that hold installers, runtimes and anti-cheat, never the game.
