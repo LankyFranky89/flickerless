@@ -252,22 +252,28 @@ void ScanXbox(std::vector<Game>& found) {
     Log(L"games: Xbox, %d game(s)", count);
 }
 
-// A folder the user picked: every folder in it is one game. A folder that holds an exe
-// itself is taken as one game instead.
+// A folder the user picked. Usually a library: every folder in it is one game. It counts as
+// one game itself only when it looks like one: its likeliest exe sits right in it (like
+// WoW Forever's Wow.exe) and at most one folder inside it looks like a game. A stray exe in
+// a library folder does not make the whole library one game.
 void ScanFolder(const std::wstring& folderIn, std::vector<Game>& found) {
     std::wstring folder = NormalizePath(folderIn);
-    int count = 0;
-    if (!FilesIn(folder, L"*.exe").empty()) {
+    std::vector<Game> inside;
+    for (const std::wstring& gameFolder : FoldersIn(folder)) {
+        if (SkipFolder(FileName(gameFolder))) continue;
         Game game;
-        if (MakeGame(Source::Folder, L"", folder, {}, &game)) { found.push_back(game); count++; }
-    } else {
-        for (const std::wstring& gameFolder : FoldersIn(folder)) {
-            if (SkipFolder(FileName(gameFolder))) continue;
-            Game game;
-            if (MakeGame(Source::Folder, L"", gameFolder, {}, &game)) { found.push_back(game); count++; }
-        }
+        if (MakeGame(Source::Folder, L"", gameFolder, {}, &game)) inside.push_back(game);
     }
-    Log(L"games: folder %ls, %d game(s)", folder.c_str(), count);
+    Game whole;
+    bool oneGame = !FilesIn(folder, L"*.exe").empty() && inside.size() <= 1 && MakeGame(Source::Folder, L"", folder, {}, &whole) &&
+                   LowerAscii(whole.paths[0].substr(0, whole.paths[0].find_last_of(L'\\'))) == LowerAscii(folder);
+    if (oneGame) {
+        found.push_back(whole);
+        Log(L"games: folder %ls is one game (%ls)", folder.c_str(), whole.exes[0].c_str());
+        return;
+    }
+    for (Game& game : inside) found.push_back(game);
+    Log(L"games: folder %ls, %d game(s)", folder.c_str(), (int)inside.size());
 }
 
 }  // namespace

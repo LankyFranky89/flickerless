@@ -462,8 +462,17 @@ mkfile "$C/Steam/steamapps/common/Shared/_CommonRedist/vcredist_x64.exe"
 wine reg add 'HKCU\Software\Valve\Steam' /v SteamPath /t REG_SZ /d 'c:/steam' /f >/dev/null 2>&1
 mkfile "$C/MyGames/WoW Forever/Wow.exe" 30000000
 mkfile "$C/MyGames/WoW Forever/Launcher.exe" 4000000
+# a library with a stray exe in it: still one game per folder, not one big game
+rm -rf "$C/Lib" "$C/Solo"
+mkfile "$C/Lib/doomthedarkages.exe" 90000000
+mkfile "$C/Lib/Hades/Hades.exe" 20000000
+mkfile "$C/Lib/Celeste/Celeste.exe" 10000000
+# a folder that is one game itself, with a tool folder in it
+mkfile "$C/Solo/Solo.exe" 30000000
+mkfile "$C/Solo/Tools/editor.exe" 1000000
+mkfile "$C/Solo/Data/data.bin"
 reset; cp "$T/nvapi64.dll" "$SYS32/"
-settings 'gameFolders=C:\MyGames'; applist chrome.exe
+settings 'gameFolders=C:\MyGames|C:\Lib|C:\Solo'; applist chrome.exe
 start_tray
 wait_for_more "game(s) found in" 0   # the games are looked up at start, for notifications
 scans=$(lines "game(s) found in")
@@ -473,9 +482,11 @@ wait_for_more "game(s) found in" "$scans"   # and the window looks again
 check "the window opened" has "$LOG" "window opened"
 check "Steam's library was read, without its runtime package" has "$LOG" "games: Steam, 1 library, 1 game(s)"
 check "the game folder was read" has "$LOG" "games: folder C:\\MyGames, 1 game(s)"
-check "both games found" has "$LOG" "games: 2 game(s) found"
+check "a library folder with a stray exe in it gives one game per folder" has "$LOG" "games: folder C:\\Lib, 2 game(s)"
+check "a folder that is one game itself counts as one" has "$LOG" "games: folder C:\\Solo is one game (solo.exe)"
+check "all games found" has "$LOG" "games: 5 game(s) found"
 check "games start switched off: nothing was added to the list" [ "$(grep -vc '^#' "$APPDATA/apps.txt")" = 1 ]
-check "the folder is kept in the settings" has "$APPDATA/settings.ini" "gameFolders=C:\\MyGames"
+check "the folders are kept in the settings" has "$APPDATA/settings.ini" "gameFolders=C:\\MyGames|C:\\Lib|C:\\Solo"
 before=$(lines "started:")
 (cd "$BIN" && run "$WINE" "C:\\bin\\Flickerless.exe"); sleep 2   # started again, from the Start menu say
 check "a second start does not run a second copy" [ "$(lines "started:")" = "$before" ]
