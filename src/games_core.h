@@ -290,6 +290,7 @@ struct Game {
     Source source = Source::Folder;
     std::wstring folder;                // where it is installed
     std::vector<std::wstring> exes;     // file names, lower-case, likeliest first (never empty)
+    std::vector<std::wstring> paths;    // the same exes' full paths, for their icons
 };
 
 // Sorted by name, without games that appear twice (the same folder through two launchers,

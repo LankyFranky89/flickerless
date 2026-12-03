@@ -103,7 +103,11 @@ bool MakeGame(Source source, std::wstring name, const std::wstring& folderIn, co
     game->source = source;
     game->folder = folder;
     game->exes.clear();
-    for (const ExeFile& exe : ranked) game->exes.push_back(Lower(FileName(exe.relative)));
+    game->paths.clear();
+    for (const ExeFile& exe : ranked) {
+        game->exes.push_back(Lower(FileName(exe.relative)));
+        game->paths.push_back(folder + L"\\" + exe.relative);
+    }
     return true;
 }
 

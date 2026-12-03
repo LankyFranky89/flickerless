@@ -12,6 +12,7 @@ entry); a new main window in the Windows 11 style that lists the games installed
 Steam, Epic Games, GOG, the EA app, Ubisoft Connect, the Xbox app and the user's own game
 folders, each with an on/off switch for the fix (src/ui.*, src/games*); the AMD FreeSync
 switch and the NVIDIA frame doubling setting hidden unless settings.ini has experimental=1;
-a built-in flicker test (src/flicker_test.*); a new icon; new tests
-(tests/games_test.cpp, end-to-end scenarios 13, 14 and 15). Files changed
+a built-in flicker test (src/flicker_test.*); game icons; notifications when the fix
+starts or stops; updates from GitHub releases (src/update*); a new icon; new tests
+(tests/games_test.cpp, tests/update_test.cpp, end-to-end scenarios 13 to 17). Files changed
 from the original carry a note saying so.

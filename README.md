@@ -32,9 +32,30 @@ Click the tray icon to open the window again; right-click it for the menu.
 | --- | --- |
 | **Games** | Every game found in Steam (all libraries), Epic Games, GOG, the EA app, Ubisoft Connect, the Xbox app and your own game folders. Each has an on/off switch, and while on, a drop-down for how far the refresh rate may drop (see below). Under the name is the exe the fix follows; when a game has more than one, click it to pick another. *Search games* filters the list, *Look again* scans again, *Add game folder* adds a folder of games no launcher knows about. |
 | **Programs** | Everything else on the fix list: browsers, chat programs, anything added with the hotkey. |
-| **Settings** | The fix itself on or off, start with Windows, the hotkey, your game folders, and the log. |
+| **Settings** | The fix itself on or off, start with Windows, the hotkey, your game folders, notifications, the flicker test, updates, and the log. |
 
-The window follows Windows' light or dark theme and accent colour.
+The window follows Windows' light or dark theme and accent colour. Games show their own icon.
+
+**Switching a game on while it runs** needs no restart of anything: switch it on in the
+window (or press the hotkey in the game), and the fix is there as soon as the game has focus.
+
+**Notifications:** a short one when the fix starts for a game ("Fix on for ELDEN RING: never
+below 82 Hz") and when it stops; not again for the same game within a minute, so alt-tabbing
+stays quiet. Switch them off in Settings.
+
+## Updates
+
+Once a day (and in Settings with *Check now*) Flickerless asks GitHub for the latest release
+of this repository. When there is a newer one it shows one notification, and Settings and the
+tray menu offer *Update to vX*. Nothing is installed until you choose that. Then it downloads
+the release's `Flickerless.exe` over HTTPS, checks it against the SHA-256 checksum GitHub
+publishes for it and that it is a 64-bit Windows program, puts it in place of the running exe,
+and starts it. If any step fails, the old version stays. Switch the daily look off in
+Settings.
+
+To publish an update: raise `kVersion` in `src/update_core.h` and the version in
+`res/app.rc` and `res/app.manifest`, build, and make a GitHub release tagged `vX.Y.Z` with
+`Flickerless.exe` attached (and the zip, for people downloading by hand).
 
 **How the exe is picked:** the game's own folder is searched (5 levels deep) for exe files.
 Installers, crash reporters, anti-cheat, redistributables and helper programs are left out.
@@ -136,13 +157,15 @@ bash tests/run.sh
 1. **Unit tests** for the portable logic: list parsing, focus timing, hotkeys, the floor's
    arithmetic (`tests/core_test.cpp`), and the game finder: Steam's library and manifest
    files, Epic's manifests, the Xbox app's game config, and picking the right exe
-   (`tests/games_test.cpp`).
+   (`tests/games_test.cpp`), and the updater: versions and GitHub's release answers
+   (`tests/update_test.cpp`).
 2. **Vendor header check:** the hand-written driver declarations against NVIDIA's and AMD's
    SDK headers (downloads them).
 3. **End-to-end under Wine:** the real exe against mock driver DLLs, including that the
    experimental fixes stay hidden by default and that the games window finds fake Steam and
-   folder games, and that the flicker test holds the floor while it has focus and lets Space
-   switch it.
+   folder games, that the flicker test holds the floor while it has focus and lets Space
+   switch it, that an update is installed only when it matches its checksum (with the exe
+   swapped and the new copy started), and the notifications.
 
 ## Source layout
 
@@ -152,6 +175,7 @@ bash tests/run.sh
 | `src/ui.*` | The main window. |
 | `src/games.*`, `src/games_core.h` | Finding installed games and their exe files. |
 | `src/flicker_test.*` | The flicker test. |
+| `src/update.*`, `src/update_core.h` | Updates from GitHub releases. |
 | `src/nvidia.*`, `src/nvidia_abi.h` | NVIDIA refresh floor through NVAPI. |
 | `src/lfc.*` | NVIDIA frame doubling setting (experimental, hidden). |
 | `src/amd.*`, `src/adlx_abi.h` | AMD FreeSync switch through ADLX (experimental, hidden). |
@@ -172,6 +196,7 @@ Compared with VRR De-Flickerer at commit `1a58882`:
 - A click on the tray icon opens the window; starting the exe again brings it to the front.
 - First run opens the window and shows a short notification instead of a dialog.
 - A built-in flicker test.
+- Game icons, notifications when the fix starts or stops, updates from GitHub releases.
 - A new icon, and new tests.
 
 ## Disclaimer

@@ -19,6 +19,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@
 #include "lfc.h"
 #include "nvidia.h"
 #include "ui.h"
+#include "update.h"
 #include "util.h"
 
 namespace {
@@ -45,6 +47,8 @@ const int kHotkeyId = 1;
 // The app sleeps until Windows reports a focus change. Two timers fill the gaps:
 const UINT_PTR kSafetyTimerId = 1;          // slow and coalescable: edits to apps.txt, anything an event missed
 const UINT kSafetyTimerMs = 2000;
+const UINT_PTR kUpdateTimerId = 3;          // looks for a new version: soon after start, then once a day
+const UINT kUpdateFirstMs = 20 * 1000, kUpdateEveryMs = 24 * 60 * 60 * 1000;
 const UINT_PTR kFollowUpTimerId = 2;        // quick, and only running while something is due soon
 const UINT kFollowUpTimerMs = 250;
 const uint64_t kSettleMs = 1000;            // how long after a focus change the focus is re-read
@@ -67,6 +71,7 @@ enum MenuId : UINT {
     ID_EXIT,
     ID_OPEN_WINDOW,
     ID_FLICKER_TEST,
+    ID_INSTALL_UPDATE,
     // One block of ids per program in the open menu: a floor mode (its enum value) or removing it.
     ID_PROGRAM_BASE = 1000,
 };
@@ -108,6 +113,14 @@ struct App {
     core::FloorMode testMode = core::FloorMode::Steady;
 
     std::wstring lastStatus;            // what was last written to the log about the focused program
+    // updates (update.h)
+    update::Release newer;              // a newer release, once a check found one (version "" if none)
+    bool updateChecking = false, updateInstalling = false;
+    std::wstring updateNote;            // what the last check or install said, for the window
+
+    std::wstring fixFor;                // the program the fix is held for now, as last announced ("" none)
+    std::map<std::wstring, ULONGLONG> announcedAt;   // "on:game.exe" / "off:game.exe" -> when, so alt-tabbing
+                                                     // does not bring a notification every time
     uint64_t settleUntil = 0;           // re-read the focus until then (GetTickCount64)
     bool followUpTimer = false;
 };
@@ -363,6 +376,7 @@ std::wstring StatusText(const std::wstring& exe, bool listed) {
 }
 
 void UpdateTestStatus(bool testing);
+void AnnounceFix(const std::wstring& exe, bool held);
 
 void UpdateState() {
     ReadFocus();
@@ -382,6 +396,7 @@ void UpdateState() {
     std::wstring status = StatusText(testing ? L"flicker test" : g.focusedExe, listed);
     if (testing && !g.testFix) status = L"flicker test: fix off, VRR follows the frame rate";
     if (g.testWindow) UpdateTestStatus(testing);
+    AnnounceFix(g.focusedExe, app && g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty());
     SetTip(std::wstring(kAppName) + L"\n" + status);
     if (status != g.lastStatus) {   // one log line per change, to see afterwards what was done when
         g.lastStatus = status;
@@ -396,6 +411,28 @@ void UpdateState() {
         if (followUp) SetTimer(g.window, kFollowUpTimerId, kFollowUpTimerMs, nullptr);
         else KillTimer(g.window, kFollowUpTimerId);
     }
+}
+
+// A short notification when the fix starts or stops for a program (Settings: notifyFix).
+// Not for the flicker test, which shows it itself, and not again for the same program
+// within a minute.
+void AnnounceFix(const std::wstring& exe, bool held) {
+    std::wstring now = held ? exe : L"";
+    if (now == g.fixFor) return;
+    std::wstring was = g.fixFor;
+    g.fixFor = now;
+    if (!g.config.notifyFix) return;
+    std::wstring who = held ? exe : was;
+    if (who.empty()) return;
+    std::wstring name = ui::NameFor(who);
+    if (name.empty()) name = who;
+    ULONGLONG tick = GetTickCount64();
+    std::wstring key = (held ? L"on:" : L"off:") + who;
+    auto last = g.announcedAt.find(key);
+    if (last != g.announcedAt.end() && tick - last->second < 60000) return;
+    g.announcedAt[key] = tick;
+    if (held) Notify(L"Fix on for " + name + L": " + FloorShortText(g.appliedFloor) + L".");
+    else Notify(L"Fix off: " + name + L" no longer has focus.");
 }
 
 // What the flicker test shows about what the app does for it.
@@ -507,7 +544,61 @@ void OpenInNotepad(const std::wstring& path) {
 
 // Runs on either timer: picks up edits to apps.txt and anything no event announced, and
 // drives the engage and release delays.
+void CheckForUpdate() {
+    if (g.updateChecking || g.updateInstalling) return;
+    g.updateChecking = true;
+    g.updateNote = L"Looking for a new version...";
+    update::Check(g.window);
+    ui::Refresh();
+}
+
+void OnUpdateChecked(update::Release* found) {
+    g.updateChecking = false;
+    if (!found) {
+        g.updateNote = L"Could not reach GitHub to look for a new version. See the log.";
+    } else if (update::Newer(found->version, update::kVersion)) {
+        g.newer = *found;
+        std::wstring version = update::ParseVersion(found->version).empty() ? found->version : found->version.substr(found->version[0] == L'v' ? 1 : 0);
+        g.updateNote = L"Version " + version + L" is available.";
+        if (g.config.updateAnnounced != found->version) {   // one notification per new version
+            g.config.updateAnnounced = found->version;
+            g.config.SaveSettings();
+            Notify(L"Flickerless " + version + L" is available. Open Flickerless and choose Update in Settings.");
+        }
+    } else {
+        g.newer = update::Release();
+        g.updateNote = L"Flickerless is up to date.";
+    }
+    delete found;
+    ui::Refresh();
+}
+
+void InstallUpdate() {
+    if (g.newer.version.empty() || g.updateInstalling) return;
+    g.updateInstalling = true;
+    g.updateNote = L"Downloading " + g.newer.version + L"...";
+    update::Install(g.window, g.newer);
+    ui::Refresh();
+}
+
+void OnUpdateInstalled(bool started, std::wstring* message) {
+    g.updateInstalling = false;
+    if (started) {
+        DestroyWindow(g.window);   // the new version takes over once this one has exited (and released the floor)
+    } else {
+        g.updateNote = L"The update did not work: " + *message + L".";
+        Notify(L"The update did not work: " + *message + L".", true);
+        ui::Refresh();
+    }
+    delete message;
+}
+
 void OnTimer(UINT_PTR id) {
+    if (id == kUpdateTimerId) {
+        SetTimer(g.window, kUpdateTimerId, kUpdateEveryMs, nullptr);   // from now on once a day
+        if (g.config.autoUpdate) CheckForUpdate();
+        return;
+    }
     if (g.config.ReloadAppsIfChanged()) {
         Log(L"app list reloaded, %d programs", (int)g.config.apps.size());
         ui::Refresh();
@@ -734,6 +825,7 @@ void ShowMenu() {
     const auto& apps = g.config.apps;
     AppendMenuW(menu, MF_STRING, ID_OPEN_WINDOW, L"Open Flickerless (games and settings)");
     SetMenuDefaultItem(menu, ID_OPEN_WINDOW, FALSE);
+    if (!g.newer.version.empty() && !g.updateInstalling) AppendMenuW(menu, MF_STRING, ID_INSTALL_UPDATE, (L"Update to " + g.newer.version).c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     note(L"Watching " + std::to_wstring(apps.size()) + (apps.size() == 1 ? L" program" : L" programs"));
     if (!g.nvidiaPresent && !g.amdPresent) note(L"No NVIDIA or AMD driver found: nothing to fix flicker with");
@@ -825,6 +917,7 @@ void OnCommand(UINT id) {
     case ID_EXIT: DestroyWindow(g.window); break;
     case ID_OPEN_WINDOW: ui::Open(g.instance); break;
     case ID_FLICKER_TEST: StartFlickerTest(); break;
+    case ID_INSTALL_UPDATE: InstallUpdate(); break;
     }
 }
 
@@ -857,6 +950,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_OPEN_WINDOW:
         ui::Open(g.instance);
+        return 0;
+    case update::WM_UPDATE_CHECKED:
+        OnUpdateChecked((update::Release*)lParam);
+        return 0;
+    case update::WM_UPDATE_INSTALLED:
+        OnUpdateInstalled(wParam != 0, (std::wstring*)lParam);
         return 0;
     case flicker_test::WM_FLICKER_TEST:
         OnFlickerTest(wParam, lParam);
@@ -961,6 +1060,7 @@ void LogRunCost() {
 }
 
 int RunApp() {
+    update::FinishUpdate(GetCommandLineW());   // started by an update: let the old copy exit first
     HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         // started again, from the Start menu say: the running one shows its window
@@ -999,6 +1099,8 @@ int RunApp() {
     SetCoalescableTimer(g.window, kSafetyTimerId, kSafetyTimerMs, nullptr, kSafetyTimerMs / 2);
     UpdateState();
 
+    ui::Rescan(g.instance);   // the games' names, for notifications
+    SetTimer(g.window, kUpdateTimerId, kUpdateFirstMs, nullptr);
     if (!g.config.welcomed) {
         g.config.welcomed = true;
         g.config.SaveSettings();
@@ -1118,6 +1220,29 @@ void SetGameFolders(const std::vector<std::wstring>& folders) {
     g.config.SaveSettings();
 }
 
+UpdateInfo Updates() {
+    UpdateInfo info;
+    info.current = update::kVersion;
+    info.available = g.newer.version;
+    info.busy = g.updateChecking || g.updateInstalling;
+    info.note = g.updateNote;
+    info.automatic = g.config.autoUpdate;
+    return info;
+}
+void CheckUpdates() { CheckForUpdate(); }
+void InstallUpdate() { ::InstallUpdate(); }
+void SetAutoUpdate(bool on) {
+    g.config.autoUpdate = on;
+    g.config.SaveSettings();
+    Log(L"looking for updates once a day: %ls", on ? L"on" : L"off");
+}
+
+bool NotifyOn() { return g.config.notifyFix; }
+void SetNotify(bool on) {
+    g.config.notifyFix = on;
+    g.config.SaveSettings();
+    Log(L"notifications when the fix starts or stops: %ls", on ? L"on" : L"off");
+}
 void OpenLog() { OpenInNotepad(g.config.logPath); }
 void StartFlickerTest() { ::StartFlickerTest(); }
 void EditList() { OpenInNotepad(g.config.appsPath); }

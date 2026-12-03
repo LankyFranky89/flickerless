@@ -1,5 +1,5 @@
 #!/bin/bash
-# Modified for Flickerless (2026): new names, experimental=1 in the test settings, scenarios 13, 14 and 15.
+# Modified for Flickerless (2026): new names, experimental=1 in the test settings, scenarios 13 to 17.
 # End-to-end test: runs the real Flickerless.exe under Wine against test doubles of the
 # NVIDIA and AMD driver DLLs (tests/mock_*.c) and checks what it did to them.
 # Needs: wine64, xvfb, x86_64-w64-mingw32-gcc. Run from anywhere: bash tests/wine_test.sh
@@ -465,9 +465,11 @@ mkfile "$C/MyGames/WoW Forever/Launcher.exe" 4000000
 reset; cp "$T/nvapi64.dll" "$SYS32/"
 settings 'gameFolders=C:\MyGames'; applist chrome.exe
 start_tray
-before=$(lines "games: ")
+wait_for_more "game(s) found in" 0   # the games are looked up at start, for notifications
+scans=$(lines "game(s) found in")
 (cd "$BIN" && wine "C:\\bin\\tool.exe" command 108)   # "Open Flickerless" in the tray menu
-wait_for_more "game(s) found in" 0
+wait_for_more "window opened" 0
+wait_for_more "game(s) found in" "$scans"   # and the window looks again
 check "the window opened" has "$LOG" "window opened"
 check "Steam's library was read, without its runtime package" has "$LOG" "games: Steam, 1 library, 1 game(s)"
 check "the game folder was read" has "$LOG" "games: folder C:\\MyGames, 1 game(s)"
@@ -505,6 +507,85 @@ testkey 27; sleep 3.5
 check "Esc ends the test" has "$LOG" "flicker test: ended"
 check "and the floor comes off after it" [ "$(floor)" = "20833" ]
 check "the list was never touched by the test" [ "$(grep -vc '^#' "$APPDATA/apps.txt")" = 1 ]
+stop_tray
+fi
+
+if scenario 16; then
+echo "== 16. Flickerless: updates from GitHub releases (with a fake release instead of the network)"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist chrome.exe
+REL=$WORK/prefix/drive_c/release
+mkdir -p "$REL"
+cp "$BIN/Flickerless.exe" "$REL/new.exe"
+SUM=$(sha256sum "$REL/new.exe" | cut -d' ' -f1)
+release() {   # release <tag> <sha256>: GitHub's answer about the latest release
+    printf '{"tag_name":"%s","draft":false,"prerelease":false,"assets":[{"name":"Flickerless.exe","digest":"sha256:%s","browser_download_url":"https://github.com/LankyFranky89/flickerless/releases/download/%s/Flickerless.exe"}]}' \
+        "$1" "$2" "$1" > "$REL/latest.json"
+}
+# a release with a wrong checksum: refused, nothing changes
+release v9.9.0 0000000000000000000000000000000000000000000000000000000000000000
+cp "$BIN/Flickerless.exe" "$REL/before.exe"
+tray_with FLICKERLESS_TEST_RELEASE='C:\release\latest.json' FLICKERLESS_TEST_DOWNLOAD='C:\release\new.exe'
+n=$(lines "update: latest release")
+wait_for_more "update: latest release" "$n"; wait_for_more "update: latest release" "$n"   # the first look is 20 s after start
+check "the check found the newer release" has "$LOG" "update: latest release v9.9.0, this is 1.1.0: newer"
+check "one notification says so" [ "$(lines "notify: Flickerless 9.9.0 is available")" = 1 ]
+(cd "$BIN" && wine "C:\\bin\\tool.exe" command 110); sleep 3   # "Update to v9.9.0" in the tray menu
+check "a download that does not match the checksum is refused" has "$LOG" "does not match GitHub's checksum"
+check "and the exe is untouched" cmp -s "$BIN/Flickerless.exe" "$REL/before.exe"
+check "no leftovers next to it" [ ! -e "$BIN/Flickerless.new.exe" ] && [ ! -e "$BIN/Flickerless.old.exe" ]
+stop_tray
+# the right checksum: installed, and the new copy takes over
+release v9.9.0 "$SUM"
+printf 'MZ not really a program' > "$REL/bogus.exe"
+tray_with FLICKERLESS_TEST_RELEASE='C:\release\latest.json' FLICKERLESS_TEST_DOWNLOAD='C:\release\new.exe'
+n=$(lines "update: latest release"); wait_for_more "update: latest release" "$n"; wait_for_more "update: latest release" "$n"
+check "no second notification for the same version" [ "$(lines "notify: Flickerless 9.9.0 is available")" = 1 ]
+started=$(lines "started:"); stopped=$(lines "stopped after")
+(cd "$BIN" && wine "C:\\bin\\tool.exe" command 110)
+wait_for_more "stopped after" "$stopped"
+check "the update was checked and installed" has "$LOG" "update: checksum matches"
+check "the old copy exited to make way" [ "$(lines "stopped after")" -gt "$stopped" ]
+wait_for_more "started:" "$started"; sleep 2
+check "the new copy started by itself" [ "$(lines "started:")" -gt "$started" ]
+check "the old exe was removed once the new one ran" [ ! -e "$BIN/Flickerless.old.exe" ]
+check "the new exe is in place" cmp -s "$BIN/Flickerless.exe" "$REL/new.exe"
+stop_tray
+# a download that is not a Windows program: refused
+cp "$BIN/Flickerless.exe" "$REL/before.exe"
+rm -f "$APPDATA/settings.ini"; settings ""
+release v9.9.1 ""
+sed -i 's/"digest":"sha256:",//' "$REL/latest.json"   # no checksum given, so only the file itself can be checked
+tray_with FLICKERLESS_TEST_RELEASE='C:\release\latest.json' FLICKERLESS_TEST_DOWNLOAD='C:\release\bogus.exe'
+n=$(lines "update: latest release"); wait_for_more "update: latest release" "$n"; wait_for_more "update: latest release" "$n"
+(cd "$BIN" && wine "C:\\bin\\tool.exe" command 110); sleep 3
+check "a download that is not a 64-bit Windows program is refused" has "$LOG" "is not a 64-bit Windows program; nothing was changed"
+check "and the exe is untouched" cmp -s "$BIN/Flickerless.exe" "$REL/before.exe"
+stop_tray
+fi
+
+if scenario 17; then
+echo "== 17. Flickerless: a notification when the fix starts and stops, by the game's name"
+C=$WORK/prefix/drive_c
+rm -rf "$C/MyGames"; mkdir -p "$C/MyGames/Flicker Test Game"
+head -c 2000000 /dev/zero > "$C/MyGames/Flicker Test Game/flickertest.exe"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings 'gameFolders=C:\MyGames'; applist flickertest.exe
+start_tray
+n=$(lines "games: "); wait_for_more "game(s) found in" 0; sleep 1   # the games are looked up at start, for their names
+focus flickertest.exe 3
+sleep 2.5
+check "a notification when the fix starts, with the game's name" has "$LOG" "notify: Fix on for Flicker Test Game:"
+check "and one when it stops" has "$LOG" "notify: Fix off: Flicker Test Game no longer has focus."
+focus flickertest.exe 2
+sleep 2.5
+check "not again for the same game within a minute (alt-tabbing)" [ "$(lines "notify: Fix on for Flicker Test Game")" = 1 ]
+stop_tray
+settings 'gameFolders=C:\MyGames
+notifyFix=0'; applist othertest.exe
+start_tray
+focus othertest.exe 3; sleep 2.5
+check "none when switched off in Settings" hasnt "$LOG" "notify: Fix on for othertest.exe"
 stop_tray
 fi
 

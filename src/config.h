@@ -26,6 +26,9 @@ struct Config {
     std::wstring lfcDriver;              // driver version seen at the last check, to notice updates
     std::wstring lfcNoticed;             // driver version for which the user was told the setting is gone
     bool welcomed = false;               // first-run note was shown
+    bool autoUpdate = true;              // look for a new version on GitHub once a day
+    std::wstring updateAnnounced;        // the newest version a notification was shown for
+    bool notifyFix = true;               // a notification when the fix starts or stops for a program
     bool experimental = false;           // "experimental=1": show the fixes not yet tested on real hardware
                                          // (AMD FreeSync switch, NVIDIA frame doubling setting). Off by default.
     std::vector<std::wstring> gameFolders;   // the user's own game folders, for the game finder

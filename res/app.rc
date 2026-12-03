@@ -6,8 +6,8 @@
 1 24 "res/app.manifest"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -17,8 +17,8 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "Flickerless"
             VALUE "ProductName", "Flickerless"
-            VALUE "FileVersion", "1.0.0"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "FileVersion", "1.1.0"
+            VALUE "ProductVersion", "1.1.0"
             VALUE "LegalCopyright", "Based on VRR De-Flickerer, Copyright 2026 SnakeTech. Apache License 2.0."
             VALUE "OriginalFilename", "Flickerless.exe"
             VALUE "InternalName", "Flickerless"

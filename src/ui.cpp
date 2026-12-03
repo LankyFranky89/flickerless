@@ -4,6 +4,7 @@
 #include "ui.h"
 #include "config.h"
 #include "games.h"
+#include "update_core.h"
 #include "util.h"
 
 #include <windows.h>
@@ -27,7 +28,7 @@ namespace {
 using namespace Gdiplus;
 
 const wchar_t* kClass = L"FlickerlessWindow";
-const UINT WM_SCAN_DONE = WM_APP + 20;   // wParam: scan number, lParam: std::vector<games::Game>*
+const UINT WM_SCAN_DONE = WM_APP + 20;   // wParam: scan number, lParam: ScanResult*
 const int kSearchId = 10;
 
 enum Tab { TabGames, TabPrograms, TabSettings, TabCount };
@@ -43,8 +44,8 @@ enum Kind {
     HitRemoveFolder, // a: folder index
     HitThumb,        // the scroll bar's thumb
 };
-enum Button { BtnRescan, BtnAddFolder, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest };
-enum Setting { SettingFix, SettingAutostart };
+enum Button { BtnRescan, BtnAddFolder, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest, BtnCheckUpdate, BtnInstallUpdate };
+enum Setting { SettingFix, SettingAutostart, SettingNotify, SettingAutoUpdate };
 
 struct Hit {
     RECT r;
@@ -58,9 +59,16 @@ struct Theme {
     COLORREF bg, card, cardHover, stroke, input, text, text2, text3, accent, onAccent, toggleOffKnob;
 };
 
+// What a scan hands the window: the games, and each one's icon (null where its exe has none).
+struct ScanResult {
+    std::vector<games::Game> games;
+    std::vector<HICON> icons;
+};
+
 struct State {
     HINSTANCE instance = nullptr;
     HWND window = nullptr, search = nullptr;
+    HWND sink = nullptr;   // a hidden window that receives scan results, open or closed
     UINT dpi = 96;
     Theme t;
     HBRUSH inputBrush = nullptr;
@@ -82,6 +90,7 @@ struct State {
     std::wstring filter;
 
     std::vector<games::Game> games;   // the last scan, kept while the window is closed
+    std::vector<HICON> icons;         // games[i]'s icon, or null
     bool scanning = false, scanned = false;
     unsigned scanNumber = 0;
     std::map<std::wstring, std::wstring> chosenExe;   // game folder -> exe picked for it while it is off
@@ -422,17 +431,32 @@ std::vector<core::App> OtherPrograms(const std::vector<core::App>& apps) {
 
 // ---------------------------------------------------------------- scanning
 
+const int kIconPx = 48;   // drawn at 32 px, sharp up to 150 % scaling
+
 DWORD WINAPI ScanThread(LPVOID parameter) {
     auto* job = (std::pair<unsigned, std::vector<std::wstring>>*)parameter;
-    auto* found = new std::vector<games::Game>(games::Scan(job->second));
-    HWND window = s.window;
-    if (!window || !PostMessageW(window, WM_SCAN_DONE, job->first, (LPARAM)found)) delete found;
+    auto* found = new ScanResult();
+    found->games = games::Scan(job->second);
+    for (const games::Game& game : found->games) {
+        HICON icon = nullptr;
+        for (const std::wstring& path : game.paths) {   // the likeliest exe first; a starter exe often has the icon
+            if (SHDefExtractIconW(path.c_str(), 0, 0, &icon, nullptr, MAKELONG(kIconPx, 0)) == S_OK && icon) break;
+            icon = nullptr;
+        }
+        found->icons.push_back(icon);
+    }
+    HWND window = s.sink;
+    if (!window || !PostMessageW(window, WM_SCAN_DONE, job->first, (LPARAM)found)) {
+        for (HICON icon : found->icons)
+            if (icon) DestroyIcon(icon);
+        delete found;
+    }
     delete job;
     return 0;
 }
 
 void StartScan() {
-    if (s.scanning) return;
+    if (s.scanning || !s.sink) return;
     s.scanning = true;
     auto* job = new std::pair<unsigned, std::vector<std::wstring>>(++s.scanNumber, host::GameFolders());
     HANDLE thread = CreateThread(nullptr, 0, ScanThread, job, 0, nullptr);
@@ -441,7 +465,7 @@ void StartScan() {
         delete job;
         s.scanning = false;
     }
-    InvalidateRect(s.window, nullptr, FALSE);
+    if (s.window) InvalidateRect(s.window, nullptr, FALSE);
 }
 
 // ---------------------------------------------------------------- pages
@@ -564,10 +588,22 @@ void DrawGames(Painter& p, const RECT& client, int top) {
         const core::App* app = enabled ? core::FindApp(apps, listed) : nullptr;
         if (app && canFloor) edge = DrawButton(p, edge - S(16), cy, host::FloorShort(app->floor), nullptr, true, HitPill, (int)i, 0, 28);
         int textRight = edge - S(16);
-        p.Text(game.name, { card.left + S(16), card.top + S(12), textRight, card.top + S(32) }, s.strong, s.t.text);
+        // the game's icon, or its first letter on a tile
+        RECT iconBox = { card.left + S(16), cy - S(16), card.left + S(48), cy + S(16) };
+        HICON icon = i < s.icons.size() ? s.icons[i] : nullptr;
+        if (icon) {
+            p.g.Flush(FlushIntentionSync);
+            DrawIconEx(p.dc, iconBox.left, iconBox.top, icon, S(32), S(32), 0, nullptr, DI_NORMAL);
+        } else {
+            p.Box(iconBox, S(6), Mix(s.t.accent, s.t.card, 0.55), 0, false);
+            std::wstring letter = game.name.empty() ? L"?" : std::wstring(1, (wchar_t)towupper(game.name[0]));
+            p.Text(letter, iconBox, s.strong, s.t.text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        int textLeft = card.left + S(60);
+        p.Text(game.name, { textLeft, card.top + S(12), textRight, card.top + S(32) }, s.strong, s.t.text);
         // "Steam  ·  eldenring.exe ⌄" with the exe as a link when there is a choice
         std::wstring source = std::wstring(games::SourceName(game.source)) + L"  \x00B7  ";
-        int sx = card.left + S(16), sy = card.top + S(34);
+        int sx = textLeft, sy = card.top + S(34);
         int sw = p.Width(source, s.small);
         p.Text(source, { sx, sy, std::min(sx + sw + S(1), textRight), sy + S(18) }, s.small, s.t.text2);
         int ew = p.Width(exe, s.small);
@@ -662,6 +698,10 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
                             S(110));
     DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, nvidia && host::FixOn(), nvidia, HitToggle, SettingFix, 1);
 
+    card = SettingCard(p, y, left, right, L"Notifications",
+                       L"A short notification when the fix starts or stops for a game or program.", S(110));
+    DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, host::NotifyOn(), true, HitToggle, SettingNotify, 1);
+
     card = SettingCard(p, y, left, right, L"Flicker test",
                        L"A full-screen test that draws at an uneven frame rate over a grey screen, the way games flicker. "
                        L"Press Space in it to switch the fix on and off and see the difference. Esc ends it.",
@@ -693,12 +733,26 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
         y += S(52);
     }
 
+    host::UpdateInfo updates = host::Updates();
+    std::wstring updateText = L"Version " + updates.current + L". While switched on, looks on GitHub once a day for a new "
+                              L"version and tells you; nothing is installed until you choose Update." +
+                              (updates.note.empty() ? L"" : L" " + updates.note);
+    card = SettingCard(p, y, left, right, L"Updates", updateText, S(330));
+    {
+        int cy = (card.top + card.bottom) / 2;
+        int edge = DrawToggle(p, card.right - S(16), cy, updates.automatic, true, HitToggle, SettingAutoUpdate, 1);
+        if (!updates.available.empty())
+            DrawButton(p, edge - S(16), cy, updates.busy ? L"Updating..." : L"Update to " + updates.available, nullptr, false, HitButton, BtnInstallUpdate);
+        else
+            DrawButton(p, edge - S(16), cy, updates.busy ? L"Looking..." : L"Check now", nullptr, false, HitButton, BtnCheckUpdate);
+    }
+
     card = SettingCard(p, y, left, right, L"Log", L"What Flickerless did and why. Useful when something does not work.", S(120));
     DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Open log", nullptr, false, HitButton, BtnOpenLog);
 
     y += S(12);
     y = DrawNote(p, y, left, right,
-                 L"Flickerless 1.0. Based on VRR De-Flickerer by SnakeTech, used under the Apache License 2.0.", s.t.text3);
+                 std::wstring(L"Flickerless ") + update::kVersion + L". Based on VRR De-Flickerer by SnakeTech, used under the Apache License 2.0.", s.t.text3);
     y += S(8);
     s.contentHeight = y + s.scroll[TabSettings] - top;
     p.g.ResetClip();
@@ -753,7 +807,9 @@ void Paint() {
 
 // ---------------------------------------------------------------- actions
 
-void Redraw() { InvalidateRect(s.window, nullptr, FALSE); }
+void Redraw() {
+    if (s.window) InvalidateRect(s.window, nullptr, FALSE);   // (a null window would mean every window)
+}
 
 // A menu under a control; returns the chosen item's id, 0 if none.
 UINT PopupAt(HMENU menu, const RECT& under) {
@@ -843,6 +899,8 @@ void OnClick(const Hit& hit) {
         if (hit.b == 1) {
             if (hit.a == SettingFix) host::SetFixOn(!host::FixOn());
             if (hit.a == SettingAutostart) SetAutostart(!AutostartEnabled());
+            if (hit.a == SettingNotify) host::SetNotify(!host::NotifyOn());
+            if (hit.a == SettingAutoUpdate) host::SetAutoUpdate(!host::Updates().automatic);
         } else if (hit.a < (int)s.games.size()) {
             const games::Game& game = s.games[hit.a];
             std::wstring listed = ListedExe(game, apps);
@@ -887,6 +945,8 @@ void OnClick(const Hit& hit) {
         case BtnOpenLog: host::OpenLog(); break;
         case BtnOpenFolder: host::OpenConfigFolder(); break;
         case BtnFlickerTest: host::StartFlickerTest(); break;
+        case BtnCheckUpdate: host::CheckUpdates(); break;
+        case BtnInstallUpdate: host::InstallUpdate(); break;
         }
         break;
     default: break;
@@ -1037,25 +1097,48 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         SetBkColor(dc, s.t.input);
         return (LRESULT)s.inputBrush;
     }
-    case WM_SCAN_DONE: {
-        std::unique_ptr<std::vector<games::Game>> found((std::vector<games::Game>*)lParam);
-        if ((unsigned)wParam == s.scanNumber) {   // an older scan, from before the window was last closed, is ignored
-            s.games = std::move(*found);
-            s.scanning = false;
-            s.scanned = true;
-        }
-        Redraw();
-        return 0;
-    }
     case WM_DESTROY:
         s.window = nullptr;
         s.search = nullptr;
         s.hover = { {}, HitNone, 0, 0 };
         s.dragging = false;
-        s.scanning = false;   // a scan still running posts to nobody and cleans up after itself
         return 0;
     }
     return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// The hidden window that receives scan results.
+LRESULT CALLBACK SinkProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    switch (message) {
+    case WM_SCAN_DONE: {
+        std::unique_ptr<ScanResult> found((ScanResult*)lParam);
+        if ((unsigned)wParam == s.scanNumber) {   // an older scan, from before the window was last closed, is ignored
+            for (HICON icon : s.icons)
+                if (icon) DestroyIcon(icon);
+            s.games = std::move(found->games);
+            s.icons = std::move(found->icons);
+            s.scanning = false;
+            s.scanned = true;
+        } else {
+            for (HICON icon : found->icons)
+                if (icon) DestroyIcon(icon);
+        }
+        Redraw();
+        return 0;
+    }
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void EnsureSink(HINSTANCE instance) {
+    if (s.sink) return;
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = SinkProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = L"FlickerlessScanSink";
+    RegisterClassExW(&wc);
+    s.sink = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
 }
 
 // The search box's own keys: Escape clears it, then closes the window.
@@ -1072,6 +1155,11 @@ LRESULT CALLBACK SearchProc(HWND edit, UINT message, WPARAM wParam, LPARAM lPara
 
 }  // namespace
 
+void Rescan(HINSTANCE instance) {
+    EnsureSink(instance);
+    StartScan();
+}
+
 void Open(HINSTANCE instance) {
     if (s.window) {
         if (IsIconic(s.window)) ShowWindow(s.window, SW_RESTORE);
@@ -1080,6 +1168,7 @@ void Open(HINSTANCE instance) {
         return;
     }
     s.instance = instance;
+    EnsureSink(instance);
     static bool registered = false;
     if (!registered) {
         GdiplusStartupInput input;
@@ -1136,6 +1225,13 @@ void Open(HINSTANCE instance) {
     SetForegroundWindow(s.window);
     StartScan();   // games may have been installed since the last look
     Log(L"window opened");
+}
+
+std::wstring NameFor(const std::wstring& exe) {
+    for (const games::Game& game : s.games)
+        for (const std::wstring& e : game.exes)
+            if (e == exe) return game.name;
+    return L"";
 }
 
 void Refresh() {

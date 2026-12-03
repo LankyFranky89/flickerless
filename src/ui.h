@@ -36,6 +36,18 @@ void SetFloor(const std::wstring& exe, core::FloorMode mode);
 
 std::vector<std::wstring> GameFolders();
 void SetGameFolders(const std::vector<std::wstring>& folders);
+struct UpdateInfo {
+    std::wstring current, available;   // available: a newer version's tag, "" if none known
+    bool busy = false, automatic = true;
+    std::wstring note;                 // what the last check or install said
+};
+UpdateInfo Updates();
+void CheckUpdates();
+void InstallUpdate();
+void SetAutoUpdate(bool on);
+
+bool NotifyOn();
+void SetNotify(bool on);
 void OpenLog();
 void StartFlickerTest();
 void EditList();
@@ -48,6 +60,8 @@ namespace ui {
 void Open(HINSTANCE instance);   // shows the window, or brings it to the front
 void Refresh();                  // the list or settings changed elsewhere (hotkey, tray menu, file edit)
 bool IsOpen();
+std::wstring NameFor(const std::wstring& exe);   // the game's name if a scan found it, else ""
+void Rescan(HINSTANCE instance);                 // looks for games without opening the window
 void Close();
 
 }  // namespace ui

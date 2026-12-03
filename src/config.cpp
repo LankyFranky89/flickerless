@@ -43,6 +43,9 @@ void Config::LoadSettings() {
     lfcNoticed = text(L"lfcNoticed");
     welcomed = number(L"welcomed", 0) != 0;
     experimental = number(L"experimental", 0) != 0;
+    notifyFix = number(L"notifyFix", 1) != 0;
+    autoUpdate = number(L"autoUpdate", 1) != 0;
+    updateAnnounced = text(L"updateAnnounced");
     gameFolders.clear();
     {
         // one folder after another, separated by '|', which no path can contain
@@ -80,6 +83,9 @@ void Config::SaveSettings() const {
     put(L"lfcNoticed", lfcNoticed);
     put(L"welcomed", welcomed ? L"1" : L"0");
     if (experimental) put(L"experimental", L"1");
+    put(L"notifyFix", notifyFix ? L"1" : L"0");
+    put(L"autoUpdate", autoUpdate ? L"1" : L"0");
+    put(L"updateAnnounced", updateAnnounced);
     std::wstring folders;
     for (const std::wstring& folder : gameFolders) folders += (folders.empty() ? L"" : L"|") + folder;
     put(L"gameFolders", folders);
