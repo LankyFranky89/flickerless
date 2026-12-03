@@ -1,5 +1,5 @@
 #!/bin/bash
-# Modified for Flickerless (2026): new names, experimental=1 in the test settings, scenarios 13 to 17.
+# Modified for Flickerless (2026): new names, experimental=1 in the test settings, scenarios 13 to 18.
 # End-to-end test: runs the real Flickerless.exe under Wine against test doubles of the
 # NVIDIA and AMD driver DLLs (tests/mock_*.c) and checks what it did to them.
 # Needs: wine64, xvfb, x86_64-w64-mingw32-gcc. Run from anywhere: bash tests/wine_test.sh
@@ -597,6 +597,28 @@ notifyFix=0'; applist othertest.exe
 start_tray
 focus othertest.exe 3; sleep 2.5
 check "none when switched off in Settings" hasnt "$LOG" "notify: Fix on for othertest.exe"
+stop_tray
+fi
+
+if scenario 18; then
+echo "== 18. Flickerless: a game's own name, given by the user, is kept and used"
+C=$WORK/prefix/drive_c
+rm -rf "$C/MyGames"; mkdir -p "$C/MyGames/_forever_"
+head -c 2000000 /dev/zero > "$C/MyGames/_forever_/flickertest.exe"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+printf '[settings]\r\nwelcomed=1\r\ngameFolders=C:\\MyGames\r\n[names]\r\nc:\\mygames\\_forever_=My Own Name\r\n' > "$APPDATA/settings.ini"
+applist flickertest.exe
+start_tray
+wait_for_more "game(s) found in" 0; sleep 1
+focus flickertest.exe 3; sleep 2.5
+check "the notification uses the name the user gave" has "$LOG" "notify: Fix on for My Own Name:"
+stop_tray
+check "saving the settings keeps the names" has "$APPDATA/settings.ini" "c:\\mygames\\_forever_=My Own Name"
+printf '[settings]\r\nwelcomed=1\r\ngameFolders=C:\\MyGames\r\n' > "$APPDATA/settings.ini"
+start_tray
+wait_for_more "game(s) found in" 1; sleep 1
+focus flickertest.exe 3; sleep 2.5
+check "without one, a folder like _forever_ is named after the folder it is in" has "$LOG" "notify: Fix on for MyGames (forever):"
 stop_tray
 fi
 

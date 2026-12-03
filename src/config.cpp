@@ -46,6 +46,19 @@ void Config::LoadSettings() {
     notifyFix = number(L"notifyFix", 1) != 0;
     autoUpdate = number(L"autoUpdate", 1) != 0;
     updateAnnounced = text(L"updateAnnounced");
+    gameNames.clear();
+    {
+        // [names]: one "folder=name" line per renamed game
+        std::vector<wchar_t> section(32768, L'\0');
+        DWORD length = GetPrivateProfileSectionW(L"names", section.data(), (DWORD)section.size(), ini);
+        for (const wchar_t* line = section.data(); line < section.data() + length && *line; line += wcslen(line) + 1) {
+            std::wstring entry = line;
+            size_t equals = entry.find(L'=');
+            if (equals == std::wstring::npos) continue;
+            std::wstring folder = Lower(core::Trim(entry.substr(0, equals))), name = core::Trim(entry.substr(equals + 1));
+            if (!folder.empty() && !name.empty()) gameNames[folder] = name;
+        }
+    }
     gameFolders.clear();
     {
         // one folder after another, separated by '|', which no path can contain
@@ -136,4 +149,12 @@ void SetAutostart(bool enabled) {
         RegDeleteValueW(key, kRunValue);
     }
     RegCloseKey(key);
+}
+
+void Config::SaveGameName(const std::wstring& folder, const std::wstring& name) {
+    std::wstring key = Lower(folder), value = core::Trim(name);
+    if (key.empty()) return;
+    if (value.empty()) gameNames.erase(key);
+    else gameNames[key] = value;
+    WritePrivateProfileStringW(L"names", key.c_str(), value.empty() ? nullptr : value.c_str(), iniPath.c_str());
 }

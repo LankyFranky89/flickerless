@@ -1213,6 +1213,16 @@ std::vector<Choice> Choices(const core::App& app) {
 
 void SetFloor(const std::wstring& exe, core::FloorMode mode) { SetProgramFloor(exe, mode); }
 
+std::wstring GameName(const std::wstring& folder) {
+    auto it = g.config.gameNames.find(Lower(folder));
+    return it == g.config.gameNames.end() ? L"" : it->second;
+}
+
+void SetGameName(const std::wstring& folder, const std::wstring& name) {
+    g.config.SaveGameName(folder, name);
+    Log(L"game %ls named %ls", folder.c_str(), name.empty() ? L"(as found)" : name.c_str());
+}
+
 std::vector<std::wstring> GameFolders() { return g.config.gameFolders; }
 
 void SetGameFolders(const std::vector<std::wstring>& folders) {

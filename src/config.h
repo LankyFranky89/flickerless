@@ -2,6 +2,7 @@
 // Modified for Flickerless: game folders, and the hidden switch for the untested fixes.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,9 @@ struct Config {
     bool experimental = false;           // "experimental=1": show the fixes not yet tested on real hardware
                                          // (AMD FreeSync switch, NVIDIA frame doubling setting). Off by default.
     std::vector<std::wstring> gameFolders;   // the user's own game folders, for the game finder
+    // names the user gave games, by the game's folder in lower case; in settings.ini's [names] section
+    std::map<std::wstring, std::wstring> gameNames;
+    void SaveGameName(const std::wstring& folder, const std::wstring& name);   // "" puts the found name back
     core::Hotkey hotkey;                 // adds or removes the focused program; "hotkey=none" switches it off
     bool hotkeyInFile = false;           // settings.ini names a hotkey (if not, it is written there to be found)
 

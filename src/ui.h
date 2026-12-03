@@ -34,6 +34,8 @@ struct Choice {
 std::vector<Choice> Choices(const core::App& app);                // the floors worth offering for it
 void SetFloor(const std::wstring& exe, core::FloorMode mode);
 
+std::wstring GameName(const std::wstring& folder);                  // the user's name for it, "" if none
+void SetGameName(const std::wstring& folder, const std::wstring& name);   // "" puts the found name back
 std::vector<std::wstring> GameFolders();
 void SetGameFolders(const std::vector<std::wstring>& folders);
 struct UpdateInfo {

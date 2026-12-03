@@ -36,6 +36,11 @@ Click the tray icon to open the window again; right-click it for the menu.
 
 The window follows Windows' light or dark theme and accent colour. Games show their own icon.
 
+**Renaming a game:** double-click its name, or right-click the game and choose *Rename*.
+Enter keeps the new name, Esc cancels; *Use the found name* in the same menu gives the old
+one back. Games in your own folders are named by their exe's product name where it has one
+(Wow.exe: World of Warcraft), else by their folder.
+
 **Switching a game on while it runs** needs no restart of anything: switch it on in the
 window (or press the hotkey in the game), and the fix is there as soon as the game has focus.
 
@@ -165,7 +170,7 @@ bash tests/run.sh
    experimental fixes stay hidden by default and that the games window finds fake Steam and
    folder games, that the flicker test holds the floor while it has focus and lets Space
    switch it, that an update is installed only when it matches its checksum (with the exe
-   swapped and the new copy started), and the notifications.
+   swapped and the new copy started), the notifications, and the names you give games.
 
 ## Source layout
 

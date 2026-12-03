@@ -30,6 +30,7 @@ using namespace Gdiplus;
 const wchar_t* kClass = L"FlickerlessWindow";
 const UINT WM_SCAN_DONE = WM_APP + 20;   // wParam: scan number, lParam: ScanResult*
 const int kSearchId = 10;
+const int kRenameId = 11;
 
 enum Tab { TabGames, TabPrograms, TabSettings, TabCount };
 
@@ -43,6 +44,8 @@ enum Kind {
     HitRemove,       // a: list index (programs)
     HitRemoveFolder, // a: folder index
     HitThumb,        // the scroll bar's thumb
+    HitRow,          // a: game index: the rest of a game's row (right-click: its menu)
+    HitName,         // a: game index: its name (double-click: rename)
 };
 enum Button { BtnRescan, BtnAddFolder, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest, BtnCheckUpdate, BtnInstallUpdate };
 enum Setting { SettingFix, SettingAutostart, SettingNotify, SettingAutoUpdate };
@@ -68,6 +71,8 @@ struct ScanResult {
 struct State {
     HINSTANCE instance = nullptr;
     HWND window = nullptr, search = nullptr;
+    HWND rename = nullptr;     // the edit box over a game's name while it is renamed
+    int renaming = -1;         // that game's index
     HWND sink = nullptr;   // a hidden window that receives scan results, open or closed
     UINT dpi = 96;
     Theme t;
@@ -411,10 +416,16 @@ std::wstring ChosenExe(const games::Game& game) {
     return game.exes[0];
 }
 
+// The game's name as shown: the user's own, or the one found.
+std::wstring Shown(const games::Game& game) {
+    std::wstring own = host::GameName(game.folder);
+    return own.empty() ? game.name : own;
+}
+
 bool MatchesFilter(const games::Game& game) {
     if (s.filter.empty()) return true;
     std::wstring f = Lower(s.filter);
-    return Lower(game.name).find(f) != std::wstring::npos || Lower(game.exes[0]).find(f) != std::wstring::npos ||
+    return Lower(Shown(game)).find(f) != std::wstring::npos || Lower(game.exes[0]).find(f) != std::wstring::npos ||
            Lower(games::SourceName(game.source)).find(f) != std::wstring::npos;
 }
 
@@ -572,7 +583,14 @@ void DrawGames(Painter& p, const RECT& client, int top) {
     p.g.SetClip(Rect(s.listArea.left - S(2), s.listArea.top, s.listArea.right - s.listArea.left + S(18), s.listArea.bottom - s.listArea.top));
     int ry = s.listArea.top - s.scroll[TabGames];
     bool canFloor = host::FloorChoices();
+    std::vector<size_t> order(s.games.size());   // by the names shown, which the user may have changed
+    std::vector<std::wstring> sortNames(s.games.size());
     for (size_t i = 0; i < s.games.size(); i++) {
+        order[i] = i;
+        sortNames[i] = Lower(Shown(s.games[i]));
+    }
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return sortNames[a] < sortNames[b]; });
+    for (size_t i : order) {
         const games::Game& game = s.games[i];
         if (!MatchesFilter(game)) continue;
         count++;
@@ -580,6 +598,7 @@ void DrawGames(Painter& p, const RECT& client, int top) {
         ry += rowH + gap;
         if (card.bottom < s.listArea.top || card.top > s.listArea.bottom) continue;
         DrawCard(p, card);
+        AddHit(card, HitRow, (int)i);   // first, so the controls on it are found before it
         std::wstring listed = ListedExe(game, apps);
         bool enabled = !listed.empty();
         std::wstring exe = enabled ? listed : ChosenExe(game);
@@ -596,11 +615,27 @@ void DrawGames(Painter& p, const RECT& client, int top) {
             DrawIconEx(p.dc, iconBox.left, iconBox.top, icon, S(32), S(32), 0, nullptr, DI_NORMAL);
         } else {
             p.Box(iconBox, S(6), Mix(s.t.accent, s.t.card, 0.55), 0, false);
-            std::wstring letter = game.name.empty() ? L"?" : std::wstring(1, (wchar_t)towupper(game.name[0]));
+            std::wstring shownName = Shown(game);
+            std::wstring letter = shownName.empty() ? L"?" : std::wstring(1, (wchar_t)towupper(shownName[0]));
             p.Text(letter, iconBox, s.strong, s.t.text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
         int textLeft = card.left + S(60);
-        p.Text(game.name, { textLeft, card.top + S(12), textRight, card.top + S(32) }, s.strong, s.t.text);
+        std::wstring name = Shown(game);
+        RECT nameRect = { textLeft, card.top + S(12), std::min(textRight, textLeft + p.Width(name, s.strong) + S(4)), card.top + S(32) };
+        if ((int)i == s.renaming && s.rename) {   // the edit box sits here
+            RECT current;
+            GetWindowRect(s.rename, &current);
+            MapWindowPoints(nullptr, s.window, (POINT*)&current, 2);
+            RECT want = { textLeft - S(4), card.top + S(9), textRight, card.top + S(34) };
+            if (!EqualRect(&current, &want)) MoveWindow(s.rename, want.left, want.top, want.right - want.left, want.bottom - want.top, TRUE);
+            if (card.top < s.listArea.top || card.bottom > s.listArea.bottom) ShowWindow(s.rename, SW_HIDE);
+            else if (!IsWindowVisible(s.rename)) ShowWindow(s.rename, SW_SHOW);
+        } else {
+            p.Text(name, { textLeft, card.top + S(12), textRight, card.top + S(32) }, s.strong, s.t.text);
+            if (!host::GameName(game.folder).empty() && nameRect.right + S(8) < textRight)   // a hint that it was renamed
+                p.Text(L"(" + game.name + L")", { nameRect.right + S(4), card.top + S(12), textRight, card.top + S(32) }, s.small, s.t.text3);
+        }
+        AddHit(nameRect, HitName, (int)i);
         // "Steam  ·  eldenring.exe ⌄" with the exe as a link when there is a choice
         std::wstring source = std::wstring(games::SourceName(game.source)) + L"  \x00B7  ";
         int sx = textLeft, sy = card.top + S(34);
@@ -888,10 +923,82 @@ void AddFolder() {
     StartScan();
 }
 
+// ---------------------------------------------------------------- renaming
+
+WNDPROC renameProc = nullptr;
+
+void EndRename(bool keep) {
+    if (!s.rename) return;
+    HWND edit = s.rename;
+    int index = s.renaming;
+    s.rename = nullptr;   // first: destroying the box sends it a lost-focus message
+    s.renaming = -1;
+    if (keep && index >= 0 && index < (int)s.games.size()) {
+        int length = GetWindowTextLengthW(edit);
+        std::wstring text(length + 1, L'\0');
+        GetWindowTextW(edit, &text[0], length + 1);
+        text.resize(length);
+        text = core::Trim(text);
+        const games::Game& game = s.games[index];
+        // the found name, or nothing, gives the found name back
+        host::SetGameName(game.folder, text == game.name ? L"" : text);
+    }
+    DestroyWindow(edit);
+    Redraw();
+}
+
+LRESULT CALLBACK RenameProc(HWND edit, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_KEYDOWN && (wParam == VK_RETURN || wParam == VK_ESCAPE)) {
+        EndRename(wParam == VK_RETURN);
+        return 0;
+    }
+    if (message == WM_CHAR && (wParam == L'\r' || wParam == 27)) return 0;   // no beep
+    if (message == WM_KILLFOCUS) {
+        LRESULT result = CallWindowProcW(renameProc, edit, message, wParam, lParam);
+        if (s.rename == edit) EndRename(true);
+        return result;
+    }
+    return CallWindowProcW(renameProc, edit, message, wParam, lParam);
+}
+
+void StartRename(int index) {
+    EndRename(true);
+    if (index < 0 || index >= (int)s.games.size()) return;
+    s.renaming = index;
+    s.rename = CreateWindowExW(0, L"EDIT", Shown(s.games[index]).c_str(), WS_CHILD | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 10, 10,
+                               s.window, (HMENU)(INT_PTR)kRenameId, s.instance, nullptr);
+    if (!s.rename) { s.renaming = -1; return; }
+    SendMessageW(s.rename, WM_SETFONT, (WPARAM)s.strong, FALSE);
+    SendMessageW(s.rename, EM_SETLIMITTEXT, 60, 0);
+    renameProc = (WNDPROC)SetWindowLongPtrW(s.rename, GWLP_WNDPROC, (LONG_PTR)RenameProc);
+    Redraw();
+    UpdateWindow(s.window);   // places and shows the box
+    SetFocus(s.rename);
+    SendMessageW(s.rename, EM_SETSEL, 0, -1);
+}
+
+void RowMenu(int index, POINT at) {
+    if (index < 0 || index >= (int)s.games.size()) return;
+    const games::Game& game = s.games[index];
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, L"Rename...");
+    AppendMenuW(menu, MF_STRING | (host::GameName(game.folder).empty() ? MF_GRAYED : 0), 2, (L"Use the found name (" + game.name + L")").c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 3, L"Open its folder");
+    ClientToScreen(s.window, &at);
+    std::wstring folder = game.folder;
+    UINT chosen = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, 0, s.window, nullptr);
+    DestroyMenu(menu);
+    if (chosen == 1) StartRename(index);
+    if (chosen == 2) { host::SetGameName(folder, L""); Redraw(); }
+    if (chosen == 3) ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 void OnClick(const Hit& hit) {
     std::vector<core::App> apps = host::Apps();
     switch (hit.kind) {
     case HitTab:
+        EndRename(true);
         s.tab = hit.a;
         if (s.tab == TabGames && s.search) ShowWindow(s.search, SW_SHOWNA);
         break;
@@ -957,6 +1064,7 @@ void OnClick(const Hit& hit) {
 const Hit* HitAt(POINT pt) {
     for (auto it = s.hits.rbegin(); it != s.hits.rend(); ++it) {
         bool inList = it->kind == HitToggle || it->kind == HitPill || it->kind == HitExeMenu || it->kind == HitRemove ||
+                      it->kind == HitRow || it->kind == HitName ||
                       it->kind == HitRemoveFolder || (it->kind == HitButton && s.tab == TabSettings);
         if (inList && (pt.y < s.listArea.top || pt.y > s.listArea.bottom)) continue;   // scrolled out of view
         if (PtInRect(&it->r, pt)) return &*it;
@@ -1040,6 +1148,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         const Hit* hit = HitAt(pt);
         if (s.search && GetFocus() == s.search) SetFocus(window);   // a click outside the search box ends typing in it
+        if (s.rename) EndRename(true);
         if (hit && hit->kind == HitThumb) {
             s.dragging = true;
             s.dragY = pt.y;
@@ -1053,6 +1162,19 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         return 0;
     }
+    case WM_LBUTTONDBLCLK: {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        const Hit* hit = HitAt(pt);
+        if (hit && (hit->kind == HitName)) StartRename(hit->a);
+        else if (hit && hit->kind != HitRow) { Hit clicked = *hit; OnClick(clicked); }   // a quick second click on a control
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        const Hit* hit = HitAt(pt);
+        if (hit && s.tab == TabGames && (hit->kind == HitRow || hit->kind == HitName)) RowMenu(hit->a, pt);
+        return 0;
+    }
     case WM_LBUTTONUP:
         if (s.dragging) {
             s.dragging = false;
@@ -1061,6 +1183,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         return 0;
     case WM_MOUSEWHEEL:
+        EndRename(true);
         ScrollBy(-GET_WHEEL_DELTA_WPARAM(wParam) * S(64) * 2 / WHEEL_DELTA);
         return 0;
     case WM_KEYDOWN:
@@ -1091,7 +1214,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
         }
         return 0;
-    case WM_CTLCOLOREDIT: {
+    case WM_CTLCOLOREDIT: {   // the search and rename boxes
         HDC dc = (HDC)wParam;
         SetTextColor(dc, s.t.text);
         SetBkColor(dc, s.t.input);
@@ -1100,6 +1223,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_DESTROY:
         s.window = nullptr;
         s.search = nullptr;
+        s.rename = nullptr;
+        s.renaming = -1;
         s.hover = { {}, HitNone, 0, 0 };
         s.dragging = false;
         return 0;
@@ -1176,6 +1301,7 @@ void Open(HINSTANCE instance) {
         s.comReady = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
         WNDCLASSEXW wc = {};
         wc.cbSize = sizeof wc;
+        wc.style = CS_DBLCLKS;   // a double-click on a game's name renames it
         wc.lpfnWndProc = WindowProc;
         wc.hInstance = instance;
         wc.lpszClassName = kClass;
@@ -1230,7 +1356,7 @@ void Open(HINSTANCE instance) {
 std::wstring NameFor(const std::wstring& exe) {
     for (const games::Game& game : s.games)
         for (const std::wstring& e : game.exes)
-            if (e == exe) return game.name;
+            if (e == exe) return Shown(game);
     return L"";
 }
 
