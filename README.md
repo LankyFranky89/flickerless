@@ -30,16 +30,17 @@ Click the tray icon to open the window again; right-click it for the menu.
 
 | Page | What is there |
 | --- | --- |
-| **Games** | Every game found in Steam (all libraries), Epic Games, GOG, the EA app, Ubisoft Connect, the Xbox app and your own game folders. Each has an on/off switch, and while on, a drop-down for how far the refresh rate may drop (see below). Under the name is the exe the fix follows; when a game has more than one, click it to pick another. *Search games* filters the list, *Look again* scans again, *Add game folder* adds a folder of games no launcher knows about. |
-| **Programs** | Everything else on the fix list: browsers, chat programs, anything added with the hotkey. |
-| **Settings** | The fix itself on or off, start with Windows, the hotkey, your game folders, notifications, the flicker test, updates, and the log. |
+| **Games** | Every game found in Steam (all libraries), Epic Games, GOG, the EA app, Ubisoft Connect, the Xbox app, and the games you added. Each has an on/off switch, and while on, a drop-down for how far the refresh rate may drop (see below). Under the name is the exe the fix follows; when a game has more than one, click it to pick another. *Search games* filters the list, *Look again* scans again, *Add game* adds a game no launcher knows about: pick its exe. |
+| **Programs** | Everything else on the fix list: browsers, chat programs, anything added with the hotkey. *Add program* puts one on the list by its exe; it is kept steady while it has focus. |
+| **Settings** | The fix itself on or off, start with Windows, the hotkey, the games you added, notifications, the flicker test, updates, and the log. |
 
 The window follows Windows' light or dark theme and accent colour. Games show their own icon.
 
 **Renaming a game:** double-click its name, or right-click the game and choose *Rename*.
 Enter keeps the new name, Esc cancels; *Use the found name* in the same menu gives the old
-one back. Games in your own folders are named by their exe's product name where it has one
-(Wow.exe: World of Warcraft), else by their folder.
+one back. Games you added are named by their exe's product name where it has one
+(Wow.exe: World of Warcraft), else by their folder. Right-click one and choose *Remove from
+the list* to take it off again (or remove it in Settings).
 
 **Switching a game on while it runs** needs no restart of anything: switch it on in the
 window (or press the hotkey in the game), and the fix is there as soon as the game has focus.
@@ -62,7 +63,8 @@ To publish an update: raise `kVersion` in `src/update_core.h` and the version in
 `res/app.rc` and `res/app.manifest`, build, and make a GitHub release tagged `vX.Y.Z` with
 `Flickerless.exe` attached (and the zip, for people downloading by hand).
 
-**How the exe is picked:** the game's own folder is searched (5 levels deep) for exe files.
+**How the exe is picked** (for games from a launcher; a game you add uses the exe you
+picked): the game's own folder is searched (5 levels deep) for exe files.
 Installers, crash reporters, anti-cheat, redistributables and helper programs are left out.
 The rest are ranked: an Unreal Engine `*-Shipping.exe` first (the exe in such a game's main
 folder only starts it), then the exe the launcher names, then the one whose name matches the
@@ -168,7 +170,7 @@ bash tests/run.sh
    SDK headers (downloads them).
 3. **End-to-end under Wine:** the real exe against mock driver DLLs, including that the
    experimental fixes stay hidden by default and that the games window finds fake Steam and
-   folder games, that the flicker test holds the floor while it has focus and lets Space
+   games added by their exe, that the flicker test holds the floor while it has focus and lets Space
    switch it, that an update is installed only when it matches its checksum (with the exe
    swapped and the new copy started), the notifications, and the names you give games.
 

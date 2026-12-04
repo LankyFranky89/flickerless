@@ -448,7 +448,7 @@ check "experimental is not written to the settings when off" hasnt "$APPDATA/set
 fi
 
 if scenario 14; then
-echo "== 14. Flickerless: the games window finds installed games, and they start switched off"
+echo "== 14. Flickerless: the games window finds installed games and the ones added by exe, all switched off"
 C=$WORK/prefix/drive_c
 mkfile() { mkdir -p "$(dirname "$1")"; head -c "${2:-1000}" /dev/zero > "$1"; }
 rm -rf "$C/Steam" "$C/MyGames"
@@ -460,19 +460,14 @@ mkfile "$C/Steam/steamapps/common/Stray/Hk_project/Binaries/Win64/Stray-Win64-Sh
 printf '"AppState"\n{\n\t"appid"\t\t"228980"\n\t"name"\t\t"Steamworks Common Redistributables"\n\t"installdir"\t\t"Shared"\n}\n' > "$C/Steam/steamapps/appmanifest_228980.acf"
 mkfile "$C/Steam/steamapps/common/Shared/_CommonRedist/vcredist_x64.exe"
 wine reg add 'HKCU\Software\Valve\Steam' /v SteamPath /t REG_SZ /d 'c:/steam' /f >/dev/null 2>&1
+# games the user added by their exe; the last one has been deleted since
 mkfile "$C/MyGames/WoW Forever/Wow.exe" 30000000
 mkfile "$C/MyGames/WoW Forever/Launcher.exe" 4000000
-# a library with a stray exe in it: still one game per folder, not one big game
-rm -rf "$C/Lib" "$C/Solo"
-mkfile "$C/Lib/doomthedarkages.exe" 90000000
-mkfile "$C/Lib/Hades/Hades.exe" 20000000
-mkfile "$C/Lib/Celeste/Celeste.exe" 10000000
-# a folder that is one game itself, with a tool folder in it
-mkfile "$C/Solo/Solo.exe" 30000000
-mkfile "$C/Solo/Tools/editor.exe" 1000000
-mkfile "$C/Solo/Data/data.bin"
+mkfile "$C/MyGames/Hades/Hades.exe" 20000000
+# one the user also added from Steam's own folder: theirs wins, no second row
 reset; cp "$T/nvapi64.dll" "$SYS32/"
-settings 'gameFolders=C:\MyGames|C:\Lib|C:\Solo'; applist chrome.exe
+settings 'gameExes=C:\MyGames\WoW Forever\Wow.exe|C:\MyGames\Hades\Hades.exe|C:\Steam\steamapps\common\Stray\Stray.exe|C:\Gone\gone.exe
+gameFolders=C:\MyGames'; applist chrome.exe
 start_tray
 wait_for_more "game(s) found in" 0   # the games are looked up at start, for notifications
 scans=$(lines "game(s) found in")
@@ -481,12 +476,14 @@ wait_for_more "window opened" 0
 wait_for_more "game(s) found in" "$scans"   # and the window looks again
 check "the window opened" has "$LOG" "window opened"
 check "Steam's library was read, without its runtime package" has "$LOG" "games: Steam, 1 library, 1 game(s)"
-check "the game folder was read" has "$LOG" "games: folder C:\\MyGames, 1 game(s)"
-check "a library folder with a stray exe in it gives one game per folder" has "$LOG" "games: folder C:\\Lib, 2 game(s)"
-check "a folder that is one game itself counts as one" has "$LOG" "games: folder C:\\Solo is one game (solo.exe)"
-check "all games found" has "$LOG" "games: 5 game(s) found"
+check "a game the user added is listed" has "$LOG" "games: added WoW Forever (wow.exe)"
+check "each added exe is one game" has "$LOG" "games: added Hades (hades.exe)"
+check "an added exe that was deleted since is skipped" has "$LOG" "games: added C:\\Gone\\gone.exe is not there any more"
+check "the user's pick wins over Steam's for the same game: one row each" has "$LOG" "games: 3 game(s) found"
+check "folders are not looked through any more" hasnt "$LOG" "games: folder"
 check "games start switched off: nothing was added to the list" [ "$(grep -vc '^#' "$APPDATA/apps.txt")" = 1 ]
-check "the folders are kept in the settings" has "$APPDATA/settings.ini" "gameFolders=C:\\MyGames|C:\\Lib|C:\\Solo"
+check "the added games are kept in the settings" has "$APPDATA/settings.ini" "gameExes=C:\\MyGames\\WoW Forever\\Wow.exe|"
+check "and the old folder setting is gone" hasnt "$APPDATA/settings.ini" "gameFolders"
 before=$(lines "started:")
 (cd "$BIN" && run "$WINE" "C:\\bin\\Flickerless.exe"); sleep 2   # started again, from the Start menu say
 check "a second start does not run a second copy" [ "$(lines "started:")" = "$before" ]
@@ -581,7 +578,7 @@ C=$WORK/prefix/drive_c
 rm -rf "$C/MyGames"; mkdir -p "$C/MyGames/Flicker Test Game"
 head -c 2000000 /dev/zero > "$C/MyGames/Flicker Test Game/flickertest.exe"
 reset; cp "$T/nvapi64.dll" "$SYS32/"
-settings 'gameFolders=C:\MyGames'; applist flickertest.exe
+settings 'gameExes=C:\MyGames\Flicker Test Game\flickertest.exe'; applist flickertest.exe
 start_tray
 n=$(lines "games: "); wait_for_more "game(s) found in" 0; sleep 1   # the games are looked up at start, for their names
 focus flickertest.exe 3
@@ -592,7 +589,7 @@ focus flickertest.exe 2
 sleep 2.5
 check "not again for the same game within a minute (alt-tabbing)" [ "$(lines "notify: Fix on for Flicker Test Game")" = 1 ]
 stop_tray
-settings 'gameFolders=C:\MyGames
+settings 'gameExes=C:\MyGames\Flicker Test Game\flickertest.exe
 notifyFix=0'; applist othertest.exe
 start_tray
 focus othertest.exe 3; sleep 2.5
@@ -606,7 +603,7 @@ C=$WORK/prefix/drive_c
 rm -rf "$C/MyGames"; mkdir -p "$C/MyGames/_forever_"
 head -c 2000000 /dev/zero > "$C/MyGames/_forever_/flickertest.exe"
 reset; cp "$T/nvapi64.dll" "$SYS32/"
-printf '[settings]\r\nwelcomed=1\r\ngameFolders=C:\\MyGames\r\n[names]\r\nc:\\mygames\\_forever_=My Own Name\r\n' > "$APPDATA/settings.ini"
+printf '[settings]\r\nwelcomed=1\r\ngameExes=C:\\MyGames\\_forever_\\flickertest.exe\r\n[names]\r\nc:\\mygames\\_forever_=My Own Name\r\n' > "$APPDATA/settings.ini"
 applist flickertest.exe
 start_tray
 wait_for_more "game(s) found in" 0; sleep 1
@@ -614,7 +611,7 @@ focus flickertest.exe 3; sleep 2.5
 check "the notification uses the name the user gave" has "$LOG" "notify: Fix on for My Own Name:"
 stop_tray
 check "saving the settings keeps the names" has "$APPDATA/settings.ini" "c:\\mygames\\_forever_=My Own Name"
-printf '[settings]\r\nwelcomed=1\r\ngameFolders=C:\\MyGames\r\n' > "$APPDATA/settings.ini"
+printf '[settings]\r\nwelcomed=1\r\ngameExes=C:\\MyGames\\_forever_\\flickertest.exe\r\n' > "$APPDATA/settings.ini"
 start_tray
 wait_for_more "game(s) found in" 1; sleep 1
 focus flickertest.exe 3; sleep 2.5

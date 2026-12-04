@@ -281,43 +281,39 @@ void ScanXbox(std::vector<Game>& found) {
     Log(L"games: Xbox, %d game(s)", count);
 }
 
-// A folder the user picked. Usually a library: every folder in it is one game. It counts as
-// one game itself only when it looks like one: its likeliest exe sits right in it (like
-// WoW Forever's Wow.exe) and at most one folder inside it looks like a game. A stray exe in
-// a library folder does not make the whole library one game.
-void ScanFolder(const std::wstring& folderIn, std::vector<Game>& found) {
-    std::wstring folder = NormalizePath(folderIn);
-    std::vector<Game> inside;
-    for (const std::wstring& gameFolder : FoldersIn(folder)) {
-        if (SkipFolder(FileName(gameFolder))) continue;
-        Game game;
-        if (MakeGame(Source::Folder, L"", gameFolder, {}, &game)) inside.push_back(game);
-    }
-    Game whole;
-    bool oneGame = !FilesIn(folder, L"*.exe").empty() && inside.size() <= 1 && MakeGame(Source::Folder, L"", folder, {}, &whole) &&
-                   LowerAscii(whole.paths[0].substr(0, whole.paths[0].find_last_of(L'\\'))) == LowerAscii(folder);
-    if (oneGame) {
-        found.push_back(whole);
-        Log(L"games: folder %ls is one game (%ls)", folder.c_str(), whole.exes[0].c_str());
+// An exe the user added: one game, named by the exe's product name (else its folder).
+void ScanAdded(const std::wstring& pathIn, std::vector<Game>& found) {
+    std::wstring path = NormalizePath(pathIn);
+    DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        Log(L"games: added %ls is not there any more", path.c_str());
         return;
     }
-    for (Game& game : inside) found.push_back(game);
-    Log(L"games: folder %ls, %d game(s)", folder.c_str(), (int)inside.size());
+    Game game;
+    game.source = Source::Added;
+    game.folder = path.substr(0, path.find_last_of(L'\\'));
+    std::wstring parent = game.folder.substr(0, game.folder.find_last_of(L'\\'));
+    game.name = GameName(ProductName(path), FileName(game.folder), FileName(parent));
+    game.exes = { Lower(FileName(path)) };
+    game.paths = { path };
+    found.push_back(game);
+    Log(L"games: added %ls (%ls)", game.name.c_str(), game.exes[0].c_str());
 }
 
 }  // namespace
 
-std::vector<Game> Scan(const std::vector<std::wstring>& folders) {
+std::vector<Game> Scan(const std::vector<std::wstring>& added) {
     std::vector<Game> found;
     DWORD started = GetTickCount();
-    // The launchers first: their names are better than folder names, and Tidy keeps the first.
+    // The user's own first: an exe they picked wins over a launcher's guess for the same
+    // game (Tidy keeps the first).
+    for (const std::wstring& exe : added) ScanAdded(exe, found);
     ScanSteam(found);
     ScanEpic(found);
     ScanGog(found);
     ScanEa(found);
     ScanUbisoft(found);
     ScanXbox(found);
-    for (const std::wstring& folder : folders) ScanFolder(folder, found);
     Tidy(found);
     Log(L"games: %d game(s) found in %lu ms", (int)found.size(), GetTickCount() - started);
     return found;

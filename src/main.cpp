@@ -1169,6 +1169,15 @@ void Enable(const std::wstring& exe) {
     UpdateState();
 }
 
+void AddProgram(const std::wstring& exe) {
+    g.config.ReloadAppsIfChanged();
+    if (exe.empty() || g.config.FindApp(exe)) return;
+    g.config.apps.push_back({ exe, core::Floor() });
+    g.config.SaveApps();
+    Log(L"added %ls (in the window)", exe.c_str());
+    UpdateState();
+}
+
 void Disable(const std::wstring& exe) {
     g.config.ReloadAppsIfChanged();
     auto& apps = g.config.apps;
@@ -1223,10 +1232,10 @@ void SetGameName(const std::wstring& folder, const std::wstring& name) {
     Log(L"game %ls named %ls", folder.c_str(), name.empty() ? L"(as found)" : name.c_str());
 }
 
-std::vector<std::wstring> GameFolders() { return g.config.gameFolders; }
+std::vector<std::wstring> AddedGames() { return g.config.gameExes; }
 
-void SetGameFolders(const std::vector<std::wstring>& folders) {
-    g.config.gameFolders = folders;
+void SetAddedGames(const std::vector<std::wstring>& exes) {
+    g.config.gameExes = exes;
     g.config.SaveSettings();
 }
 

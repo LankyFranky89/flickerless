@@ -1,4 +1,4 @@
-// Modified for Flickerless (LankyFranky89, 2026): own folder name, game folders, experimental switch.
+// Modified for Flickerless (LankyFranky89, 2026): own folder name, games the user added, experimental switch.
 #include "config.h"
 #include "core.h"
 #include "util.h"
@@ -28,7 +28,7 @@ void Config::LoadSettings() {
     const wchar_t* ini = iniPath.c_str();
     auto number = [ini](const wchar_t* key, int fallback) { return (int)GetPrivateProfileIntW(kSection, key, fallback, ini); };
     auto text = [ini](const wchar_t* key) {
-        std::vector<wchar_t> value(16384, L'\0');   // room for many game folders
+        std::vector<wchar_t> value(16384, L'\0');   // room for many added games
         GetPrivateProfileStringW(kSection, key, L"", value.data(), (DWORD)value.size(), ini);
         return std::wstring(value.data());
     };
@@ -59,16 +59,16 @@ void Config::LoadSettings() {
             if (!folder.empty() && !name.empty()) gameNames[folder] = name;
         }
     }
-    gameFolders.clear();
+    gameExes.clear();
     {
-        // one folder after another, separated by '|', which no path can contain
-        std::wstring all = text(L"gameFolders");
+        // one exe after another, separated by '|', which no path can contain
+        std::wstring all = text(L"gameExes");
         size_t pos = 0;
         while (pos <= all.size()) {
             size_t end = all.find(L'|', pos);
             if (end == std::wstring::npos) end = all.size();
             std::wstring folder = core::Trim(all.substr(pos, end - pos));
-            if (!folder.empty()) gameFolders.push_back(folder);
+            if (!folder.empty()) gameExes.push_back(folder);
             pos = end + 1;
         }
     }
@@ -99,9 +99,10 @@ void Config::SaveSettings() const {
     put(L"notifyFix", notifyFix ? L"1" : L"0");
     put(L"autoUpdate", autoUpdate ? L"1" : L"0");
     put(L"updateAnnounced", updateAnnounced);
-    std::wstring folders;
-    for (const std::wstring& folder : gameFolders) folders += (folders.empty() ? L"" : L"|") + folder;
-    put(L"gameFolders", folders);
+    std::wstring exes;
+    for (const std::wstring& exe : gameExes) exes += (exes.empty() ? L"" : L"|") + exe;
+    put(L"gameExes", exes);
+    WritePrivateProfileStringW(kSection, L"gameFolders", nullptr, iniPath.c_str());   // from 1.1, no longer used
     put(L"hotkey", core::FormatHotkey(hotkey));
 }
 

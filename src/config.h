@@ -1,5 +1,5 @@
 // Everything the app remembers between runs. Lives in %APPDATA%\Flickerless.
-// Modified for Flickerless: game folders, and the hidden switch for the untested fixes.
+// Modified for Flickerless: games the user added, and the hidden switch for the untested fixes.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -32,7 +32,7 @@ struct Config {
     bool notifyFix = true;               // a notification when the fix starts or stops for a program
     bool experimental = false;           // "experimental=1": show the fixes not yet tested on real hardware
                                          // (AMD FreeSync switch, NVIDIA frame doubling setting). Off by default.
-    std::vector<std::wstring> gameFolders;   // the user's own game folders, for the game finder
+    std::vector<std::wstring> gameExes;      // games the user added by their exe (full paths)
     // names the user gave games, by the game's folder in lower case; in settings.ini's [names] section
     std::map<std::wstring, std::wstring> gameNames;
     void SaveGameName(const std::wstring& folder, const std::wstring& name);   // "" puts the found name back

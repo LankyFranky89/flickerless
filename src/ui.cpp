@@ -42,12 +42,12 @@ enum Kind {
     HitExeMenu,      // a: game index: which exe is the game's
     HitButton,       // a: Button
     HitRemove,       // a: list index (programs)
-    HitRemoveFolder, // a: folder index
+    HitRemoveAdded,  // a: index in the games the user added
     HitThumb,        // the scroll bar's thumb
     HitRow,          // a: game index: the rest of a game's row (right-click: its menu)
     HitName,         // a: game index: its name (double-click: rename)
 };
-enum Button { BtnRescan, BtnAddFolder, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest, BtnCheckUpdate, BtnInstallUpdate };
+enum Button { BtnRescan, BtnAddGame, BtnAddProgram, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest, BtnCheckUpdate, BtnInstallUpdate };
 enum Setting { SettingFix, SettingAutostart, SettingNotify, SettingAutoUpdate };
 
 struct Hit {
@@ -232,7 +232,7 @@ const wchar_t* Glyph(wchar_t icon, const wchar_t* fallback) {
 const wchar_t* kChevron() { return Glyph(0xE70D, L"\x25BE"); }
 const wchar_t* kSearch() { return Glyph(0xE721, L""); }
 const wchar_t* kRefresh() { return Glyph(0xE72C, L""); }
-const wchar_t* kAddFolder() { return Glyph(0xE8F4, L"+"); }
+const wchar_t* kAdd() { return Glyph(0xE710, L"+"); }
 const wchar_t* kDelete() { return Glyph(0xE74D, L"\x2715"); }
 
 // ---------------------------------------------------------------- drawing
@@ -469,7 +469,7 @@ DWORD WINAPI ScanThread(LPVOID parameter) {
 void StartScan() {
     if (s.scanning || !s.sink) return;
     s.scanning = true;
-    auto* job = new std::pair<unsigned, std::vector<std::wstring>>(++s.scanNumber, host::GameFolders());
+    auto* job = new std::pair<unsigned, std::vector<std::wstring>>(++s.scanNumber, host::AddedGames());
     HANDLE thread = CreateThread(nullptr, 0, ScanThread, job, 0, nullptr);
     if (thread) CloseHandle(thread);
     else {
@@ -535,7 +535,7 @@ void DrawGames(Painter& p, const RECT& client, int top) {
 
     // toolbar: search box, then the buttons on the right
     int barY = top + S(16);
-    int bx = DrawButton(p, right, barY, L"Add game folder", kAddFolder(), false, HitButton, BtnAddFolder);
+    int bx = DrawButton(p, right, barY, L"Add game", kAdd(), false, HitButton, BtnAddGame);
     bx = DrawButton(p, bx - S(8), barY, s.scanning ? L"Looking..." : L"Look again", kRefresh(), false, HitButton, BtnRescan);
     RECT box = { left, top, std::min(left + S(320), bx - S(16)), top + S(32) };
     p.Box(box, S(4), s.t.input, s.t.dark ? RGB(0x3A, 0x3A, 0x3A) : RGB(0xD9, 0xD9, 0xD9));
@@ -659,7 +659,7 @@ void DrawGames(Painter& p, const RECT& client, int top) {
         if (!s.filter.empty() && !s.games.empty()) empty = L"No game matches \"" + s.filter + L"\".";
         else if (!s.scanning && s.scanned)
             empty = L"No games were found in Steam, Epic Games, GOG, the EA app, Ubisoft Connect or the Xbox app. If your games are "
-                    L"somewhere else, choose \"Add game folder\" and pick the folder they are in.";
+                    L"somewhere else, choose \"Add game\" and pick its exe.";
         if (!empty.empty()) DrawNote(p, s.listArea.top + S(8), left, right, empty, s.t.text2);
     }
     p.g.ResetClip();
@@ -672,9 +672,11 @@ void DrawPrograms(Painter& p, const RECT& client, int top) {
     std::vector<core::App> apps = host::Apps();
     std::vector<core::App> others = OtherPrograms(apps);
     int bx = DrawButton(p, right, top + S(16), L"Edit the list as text", nullptr, false, HitButton, BtnEditList);
+    bx = DrawButton(p, bx - S(8), top + S(16), L"Add program", kAdd(), false, HitButton, BtnAddProgram);
     std::wstring hotkey = host::HotkeyText();
-    std::wstring hint = L"Programs on the fix list that are not among your games, such as browsers and chat programs.";
-    if (!hotkey.empty()) hint += L" To add one, click into it and press " + hotkey + L".";
+    std::wstring hint = L"Programs on the fix list that are not among your games, such as browsers and chat programs. "
+                        L"They are kept steady at the full rate while they have focus.";
+    if (!hotkey.empty()) hint += L" You can also click into one and press " + hotkey + L".";
     int noteBottom = DrawNote(p, top + S(4), left, bx - S(24), hint, s.t.text2);
     int y = std::max(top + S(48), noteBottom + S(16));
 
@@ -754,17 +756,17 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
                        S(190));
     DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Open settings folder", nullptr, false, HitButton, BtnOpenFolder);
 
-    std::vector<std::wstring> folders = host::GameFolders();
-    card = SettingCard(p, y, left, right, L"Game folders",
-                       L"Folders with games that no launcher knows about, such as WoW Forever. Every folder inside one counts as a game.",
-                       S(190));
-    DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Add game folder", kAddFolder(), false, HitButton, BtnAddFolder);
-    for (size_t i = 0; i < folders.size(); i++) {
+    std::vector<std::wstring> added = host::AddedGames();
+    card = SettingCard(p, y, left, right, L"Games you added",
+                       L"Games no launcher knows about, such as WoW Forever: pick the game's exe and it is listed under Games.",
+                       S(150));
+    DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Add game", kAdd(), false, HitButton, BtnAddGame);
+    for (size_t i = 0; i < added.size(); i++) {
         RECT row = { left, y, right, y + S(48) };
         DrawCard(p, row);
         int cy = (row.top + row.bottom) / 2;
-        int edge = DrawButton(p, row.right - S(16), cy, L"Remove", kDelete(), false, HitRemoveFolder, (int)i, 0, 28);
-        p.Text(folders[i], { row.left + S(16), row.top, edge - S(16), row.bottom }, s.body, s.t.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+        int edge = DrawButton(p, row.right - S(16), cy, L"Remove", kDelete(), false, HitRemoveAdded, (int)i, 0, 28);
+        p.Text(added[i], { row.left + S(16), row.top, edge - S(16), row.bottom }, s.body, s.t.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
         y += S(52);
     }
 
@@ -887,40 +889,64 @@ void ExeMenu(games::Game game, const RECT& under, const std::vector<core::App>& 
     if (!listed.empty()) host::SwapExe(listed, exe);
 }
 
-std::wstring PickFolder() {
+std::wstring PickExe(const wchar_t* title) {
     if (!s.comReady) return L"";
     IFileOpenDialog* dialog = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog, (void**)&dialog))) return L"";
-    std::wstring folder;
+    std::wstring exe;
     DWORD options = 0;
     dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    dialog->SetTitle(L"Choose a folder with games");
+    dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    COMDLG_FILTERSPEC filter[] = { { L"Programs (*.exe)", L"*.exe" } };
+    dialog->SetFileTypes(1, filter);
+    dialog->SetTitle(title);
     if (SUCCEEDED(dialog->Show(s.window))) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(dialog->GetResult(&item))) {
             PWSTR path = nullptr;
             if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                folder = path;
+                exe = path;
                 CoTaskMemFree(path);
             }
             item->Release();
         }
     }
     dialog->Release();
-    return folder;
+    return exe;
 }
 
-void AddFolder() {
-    std::wstring folder = PickFolder();
-    if (folder.empty()) return;
-    std::vector<std::wstring> folders = host::GameFolders();
-    for (const std::wstring& known : folders)
-        if (Lower(known) == Lower(folder)) return;
-    folders.push_back(folder);
-    host::SetGameFolders(folders);
-    Log(L"game folder added: %ls", folder.c_str());
+void AddGame() {
+    std::wstring exe = PickExe(L"Choose the game's exe");
+    if (exe.empty()) return;
+    if (!games::EndsWith(Lower(exe), L".exe")) return;
+    std::vector<std::wstring> added = host::AddedGames();
+    for (const std::wstring& known : added)
+        if (Lower(known) == Lower(exe)) return;
+    added.push_back(exe);
+    host::SetAddedGames(added);
+    Log(L"game added: %ls", exe.c_str());
     StartScan();
+}
+
+// A program for the fix list, picked by its exe.
+void AddProgram() {
+    std::wstring exe = PickExe(L"Choose the program's exe");
+    if (exe.empty() || !games::EndsWith(Lower(exe), L".exe")) return;
+    host::AddProgram(Lower(games::FileName(exe)));
+}
+
+// Takes a game the user added off the list of games (its fix switch goes with it).
+void RemoveAdded(const std::wstring& exe) {
+    std::vector<std::wstring> added = host::AddedGames();
+    for (size_t i = 0; i < added.size(); i++)
+        if (Lower(added[i]) == Lower(exe)) {
+            added.erase(added.begin() + (std::ptrdiff_t)i);
+            host::SetAddedGames(added);
+            Log(L"game removed: %ls", exe.c_str());
+            host::Disable(Lower(games::FileName(exe)));
+            StartScan();
+            return;
+        }
 }
 
 // ---------------------------------------------------------------- renaming
@@ -985,6 +1011,8 @@ void RowMenu(int index, POINT at) {
     AppendMenuW(menu, MF_STRING | (host::GameName(game.folder).empty() ? MF_GRAYED : 0), 2, (L"Use the found name (" + game.name + L")").c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 3, L"Open its folder");
+    if (game.source == games::Source::Added) AppendMenuW(menu, MF_STRING, 4, L"Remove from the list");
+    std::wstring addedExe = game.paths.empty() ? L"" : game.paths[0];
     ClientToScreen(s.window, &at);
     std::wstring folder = game.folder;
     UINT chosen = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, 0, s.window, nullptr);
@@ -992,6 +1020,7 @@ void RowMenu(int index, POINT at) {
     if (chosen == 1) StartRename(index);
     if (chosen == 2) { host::SetGameName(folder, L""); Redraw(); }
     if (chosen == 3) ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (chosen == 4) RemoveAdded(addedExe);
 }
 
 void OnClick(const Hit& hit) {
@@ -1034,20 +1063,16 @@ void OnClick(const Hit& hit) {
         if (hit.a < (int)others.size()) host::Disable(others[hit.a].exe);
         break;
     }
-    case HitRemoveFolder: {
-        std::vector<std::wstring> folders = host::GameFolders();
-        if (hit.a < (int)folders.size()) {
-            Log(L"game folder removed: %ls", folders[hit.a].c_str());
-            folders.erase(folders.begin() + hit.a);
-            host::SetGameFolders(folders);
-            StartScan();
-        }
+    case HitRemoveAdded: {
+        std::vector<std::wstring> added = host::AddedGames();
+        if (hit.a < (int)added.size()) RemoveAdded(added[hit.a]);
         break;
     }
     case HitButton:
         switch (hit.a) {
         case BtnRescan: StartScan(); break;
-        case BtnAddFolder: AddFolder(); break;
+        case BtnAddGame: AddGame(); break;
+        case BtnAddProgram: AddProgram(); break;
         case BtnEditList: host::EditList(); break;
         case BtnOpenLog: host::OpenLog(); break;
         case BtnOpenFolder: host::OpenConfigFolder(); break;
@@ -1065,7 +1090,7 @@ const Hit* HitAt(POINT pt) {
     for (auto it = s.hits.rbegin(); it != s.hits.rend(); ++it) {
         bool inList = it->kind == HitToggle || it->kind == HitPill || it->kind == HitExeMenu || it->kind == HitRemove ||
                       it->kind == HitRow || it->kind == HitName ||
-                      it->kind == HitRemoveFolder || (it->kind == HitButton && s.tab == TabSettings);
+                      it->kind == HitRemoveAdded || (it->kind == HitButton && s.tab == TabSettings);
         if (inList && (pt.y < s.listArea.top || pt.y > s.listArea.bottom)) continue;   // scrolled out of view
         if (PtInRect(&it->r, pt)) return &*it;
     }

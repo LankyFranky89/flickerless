@@ -189,9 +189,9 @@ inline std::wstring GamingRootFolder(const std::string& bytes) {
     return NormalizePath(path);
 }
 
-// ---------------------------------------------------------------- naming games in the user's folders
+// ---------------------------------------------------------------- naming games the user added
 
-// The name to show for a game in one of the user's folders: the exe's product name where it
+// The name to show for a game the user added: the exe's product name where it
 // has a sensible one, else the folder's name. A folder named like "_retail_" or "_forever_"
 // (World of Warcraft's way) is named after the folder it is in: "World of Warcraft (forever)".
 inline std::wstring GameName(const std::wstring& productName, const std::wstring& folderName, const std::wstring& parentName) {
@@ -291,7 +291,7 @@ inline std::vector<ExeFile> RankExes(std::vector<ExeFile> exes, const std::wstri
 
 // ---------------------------------------------------------------- the result
 
-enum class Source { Steam, Epic, Gog, Ea, Ubisoft, Xbox, Folder };
+enum class Source { Steam, Epic, Gog, Ea, Ubisoft, Xbox, Added };
 
 inline const wchar_t* SourceName(Source source) {
     switch (source) {
@@ -301,21 +301,21 @@ inline const wchar_t* SourceName(Source source) {
     case Source::Ea: return L"EA app";
     case Source::Ubisoft: return L"Ubisoft Connect";
     case Source::Xbox: return L"Xbox";
-    case Source::Folder: return L"Folder";
+    case Source::Added: return L"Added by you";
     }
     return L"";
 }
 
 struct Game {
     std::wstring name;
-    Source source = Source::Folder;
+    Source source = Source::Added;
     std::wstring folder;                // where it is installed
     std::vector<std::wstring> exes;     // file names, lower-case, likeliest first (never empty)
     std::vector<std::wstring> paths;    // the same exes' full paths, for their icons
 };
 
 // Sorted by name, without games that appear twice (the same folder through two launchers,
-// or a launcher's folder also inside one of the user's folders): the first one found is kept.
+// or a game the user added that a launcher also has): the first one found is kept.
 inline void Tidy(std::vector<Game>& found) {
     std::vector<Game> kept;
     for (Game& game : found) {

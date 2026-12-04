@@ -3,7 +3,7 @@
 //             (off until the user switches it on) and, while on, how far the refresh rate
 //             may drop for it.
 //   Programs  everything else on the fix list (browsers, chat programs, ...).
-//   Settings  the fix itself, start with Windows, the hotkey, game folders, the log.
+//   Settings  the fix itself, start with Windows, the hotkey, games you added, the log.
 // The window only shows and changes the program list and settings; following the focus
 // and the driver work stay in main.cpp, which provides the `host` functions below.
 #pragma once
@@ -23,6 +23,7 @@ std::wstring HotkeyText();                 // "Ctrl+Alt+Shift+V", or "" when the
 std::vector<core::App> Apps();             // the fix list, re-read if apps.txt was edited
 void Enable(const std::wstring& exe);      // puts a game on the list, with the floor for games
 void Disable(const std::wstring& exe);     // takes a program off the list
+void AddProgram(const std::wstring& exe);  // puts a program on the list, steady (exe: file name)
 void SwapExe(const std::wstring& from, const std::wstring& to);   // keeps its floor
 bool FloorChoices();                       // an NVIDIA display to offer floors for
 std::wstring FloorShort(const core::Floor& floor);                // "never below 82 Hz"
@@ -36,8 +37,8 @@ void SetFloor(const std::wstring& exe, core::FloorMode mode);
 
 std::wstring GameName(const std::wstring& folder);                  // the user's name for it, "" if none
 void SetGameName(const std::wstring& folder, const std::wstring& name);   // "" puts the found name back
-std::vector<std::wstring> GameFolders();
-void SetGameFolders(const std::vector<std::wstring>& folders);
+std::vector<std::wstring> AddedGames();                    // exes the user added, full paths
+void SetAddedGames(const std::vector<std::wstring>& exes);
 struct UpdateInfo {
     std::wstring current, available;   // available: a newer version's tag, "" if none known
     bool busy = false, automatic = true;
