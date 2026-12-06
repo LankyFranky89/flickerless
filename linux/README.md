@@ -18,10 +18,23 @@ flicker completely, at the cost of VRR in that game.
 | Games found | Steam, Epic, GOG, EA, Ubisoft, Xbox, added | Steam (native and Proton, also Flatpak), Heroic (Epic, GOG), added |
 | Following the focus | Windows events | a small KWin script |
 | Window | Windows 11 style | Qt, takes on the KDE theme |
-| Not yet | | flicker test, hotkey, updates (AppImage) |
+| Not yet | | flicker test, hotkey, updates |
 
 The program list (`apps.txt`) has the same format on both systems. A Proton game is listed by
 its Windows exe (`eldenring.exe`), exactly as on Windows; a native game by its program name.
+
+## Download
+
+`Flickerless-x86_64.AppImage`: one file with Qt included. Make it executable and run it:
+
+```sh
+chmod +x Flickerless-x86_64.AppImage
+./Flickerless-x86_64.AppImage
+```
+
+It needs a distro from 2024 or later (glibc 2.39: Kubuntu 24.04, KDE neon, Fedora 40, Arch,
+openSUSE Tumbleweed and newer) and FUSE, which most desktops have. Build it with
+`RUNTIME=/path/to/runtime-x86_64 bash linux/make-appimage.sh`.
 
 ## Building
 

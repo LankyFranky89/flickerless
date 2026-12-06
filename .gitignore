@@ -3,3 +3,6 @@ build/
 *.exe
 third_party/
 linux/build/
+linux/build-app/
+linux/AppDir/
+*.AppImage
