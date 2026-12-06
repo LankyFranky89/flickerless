@@ -224,9 +224,14 @@ inline bool SkipFolder(const std::wstring& name) {
 }
 
 // Exe files that are never the game: installers, crash reporters, runtimes, helpers.
-inline bool SkipExe(const std::wstring& fileName) {
+// `windowsOnly`: only ".exe" files count. On Linux (false) native programs have no
+// extension; the caller passes only executable files, and libraries and scripts are skipped.
+inline bool SkipExe(const std::wstring& fileName, bool windowsOnly = true) {
     std::wstring n = LowerAscii(fileName);
-    if (!EndsWith(n, L".exe")) return true;
+    if (windowsOnly && !EndsWith(n, L".exe")) return true;
+    if (!windowsOnly && (Contains(n, L".so") || EndsWith(n, L".sh") || EndsWith(n, L".py") || EndsWith(n, L".dll") ||
+                         EndsWith(n, L".x86") || n == L"steam_appid.txt"))
+        return true;
     static const wchar_t* kSkip[] = { L"unins", L"setup", L"install", L"redist", L"vc_redist", L"dxsetup", L"dxwebsetup",
                                       L"crashreport", L"crashhandler", L"crashpad", L"crash_report", L"crashsender",
                                       L"crashdump", L"reporter", L"uploader", L"updater", L"patcher", L"helper", L"easyanticheat",
@@ -249,7 +254,7 @@ struct ExeFile {
 // How likely `exe` is the program whose window the game shows. Higher is likelier.
 inline double ExeScore(const ExeFile& exe, const std::wstring& gameName, const std::wstring& folderName) {
     std::wstring file = LowerAscii(FileName(exe.relative));
-    std::wstring stem = Squash(file.substr(0, file.size() - 4));
+    std::wstring stem = Squash(EndsWith(file, L".exe") ? file.substr(0, file.size() - 4) : file);
     double score = 0;
     // Unreal Engine games: the exe in the game's root only starts this one, which owns the window.
     if (EndsWith(file, L"-shipping.exe")) score += 100;
@@ -260,7 +265,8 @@ inline double ExeScore(const ExeFile& exe, const std::wstring& gameName, const s
         if (stem.size() >= 3 && name.size() >= 3 && (Contains(name, stem.c_str()) || Contains(stem, name.c_str()))) { score += 40; break; }
         if (stem.size() >= 4 && name.size() >= 4 && stem.compare(0, 4, name, 0, 4) == 0) { score += 15; break; }
     }
-    int depth = (int)std::count(exe.relative.begin(), exe.relative.end(), L'\\');
+    int depth = (int)std::count(exe.relative.begin(), exe.relative.end(), L'\\') +
+                (int)std::count(exe.relative.begin(), exe.relative.end(), L'/');
     score -= depth * 8;
     score += std::log2((double)exe.bytes / (1024.0 * 1024.0) + 1) * 4;   // the game is usually the biggest
     static const wchar_t* kLess[] = { L"launcher", L"config", L"settings", L"server", L"dedicated", L"editor", L"tool",
@@ -272,8 +278,9 @@ inline double ExeScore(const ExeFile& exe, const std::wstring& gameName, const s
 
 // The likeliest exes first, at most `limit`. Skipped ones are left out.
 inline std::vector<ExeFile> RankExes(std::vector<ExeFile> exes, const std::wstring& gameName, const std::wstring& folderName,
-                                     size_t limit = 6) {
-    exes.erase(std::remove_if(exes.begin(), exes.end(), [](const ExeFile& e) { return SkipExe(FileName(e.relative)); }), exes.end());
+                                     size_t limit = 6, bool windowsOnly = true) {
+    exes.erase(std::remove_if(exes.begin(), exes.end(), [&](const ExeFile& e) { return SkipExe(FileName(e.relative), windowsOnly); }),
+               exes.end());
     // the same file name twice (x86 and x64 builds, say): the better-scored copy stands for both
     std::vector<std::pair<double, ExeFile>> scored;
     for (const ExeFile& exe : exes) scored.emplace_back(ExeScore(exe, gameName, folderName), exe);

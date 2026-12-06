@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="flickerless.png">flickerless.png</file>
+  </qresource>
+</RCC>

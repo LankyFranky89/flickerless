@@ -2,3 +2,4 @@ build/
 *.o
 *.exe
 third_party/
+linux/build/

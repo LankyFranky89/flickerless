@@ -127,6 +127,15 @@ int main() {
     CHECK(GameName(L"", L"bbport-windows", L"Games") == L"bbport-windows");
     CHECK(GameName(L"Celeste ", L"Celeste", L"Games") == L"Celeste");
 
+    // ---- Linux: native programs have no extension, paths use '/'
+    CHECK(!SkipExe(L"Celeste", false));
+    CHECK(SkipExe(L"Celeste", true));                 // Windows rules: not an exe
+    CHECK(SkipExe(L"libfmod.so.13", false));
+    CHECK(SkipExe(L"start.sh", false));
+    CHECK(!SkipExe(L"eldenring.exe", false));        // Proton games keep their .exe
+    CHECK(RankExes({ { L"lib/x86_64/Celeste", 40 << 20, false }, { L"Celeste", 30 << 20, false },
+                     { L"lib/libSDL2.so", 2 << 20, false } }, L"Celeste", L"Celeste", 6, false)[0].relative == L"Celeste");
+
     // ---- tidying
     std::vector<Game> found = {
         { L"Zeta", Source::Steam, L"C:\\G\\Zeta", { L"zeta.exe" }, {} },

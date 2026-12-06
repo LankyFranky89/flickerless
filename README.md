@@ -96,6 +96,11 @@ monitor's menu) jumps around; with the fix on, it stays even and the counter hol
 If it does not flicker even with the fix off, check that G-SYNC is on in the NVIDIA Control
 Panel, set to *full screen mode* or *windowed and full screen mode*.
 
+## Linux
+
+There is a Linux version for KDE Plasma 6 in [`linux/`](linux/README.md). Linux drivers have
+no refresh floor, so there the fix switches VRR off on the game's screen while it has focus.
+
 ## Requirements
 
 - Windows 10 or 11, 64-bit.

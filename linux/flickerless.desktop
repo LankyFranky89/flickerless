@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Flickerless
+Comment=Stops VRR flicker in the games you choose
+Exec=flickerless
+Icon=flickerless
+Categories=Game;Utility;
