@@ -728,10 +728,10 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
     int y = top - s.scroll[TabSettings];
 
     bool nvidia = host::NvidiaFound();
-    RECT card = SettingCard(p, y, left, right, L"Fix flicker",
+    RECT card = SettingCard(p, y, left, right, L"Reduce flicker",
                             nvidia ? L"While a game or program that is switched on has focus, the refresh rate is kept from dropping low "
                                      L"enough to flicker. G-SYNC stays on and the screen does not go black."
-                                   : L"No NVIDIA graphics driver was found, so there is nothing to fix flicker with on this PC.",
+                                   : L"No NVIDIA graphics driver was found, so there is nothing to reduce flicker with on this PC.",
                             S(110));
     DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, nvidia && host::FixOn(), nvidia, HitToggle, SettingFix, 1);
 

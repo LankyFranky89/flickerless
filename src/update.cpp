@@ -13,10 +13,12 @@
 namespace update {
 namespace {
 
+#ifdef FLICKERLESS_TEST
 std::wstring Env(const wchar_t* name) {
     wchar_t value[MAX_PATH] = L"";
     return GetEnvironmentVariableW(name, value, MAX_PATH) ? value : L"";
 }
+#endif
 
 std::wstring SelfPath() {
     wchar_t path[MAX_PATH * 2] = L"";
@@ -147,10 +149,20 @@ void Done(HWND notify, bool started, const std::wstring& message) {
     if (!PostMessageW(notify, WM_UPDATE_INSTALLED, started ? 1 : 0, (LPARAM)text)) delete text;
 }
 
+// The end-to-end test's stand-ins for the network; only the test build reads them.
+static std::wstring TestSwitch(const wchar_t* name) {
+#ifdef FLICKERLESS_TEST
+    return Env(name);
+#else
+    (void)name;
+    return L"";
+#endif
+}
+
 DWORD WINAPI CheckThread(LPVOID parameter) {
     HWND notify = (HWND)parameter;
     std::string body;
-    std::wstring error, fake = Env(L"FLICKERLESS_TEST_RELEASE");
+    std::wstring error, fake = TestSwitch(L"FLICKERLESS_TEST_RELEASE");
     bool ok = fake.empty() ? HttpGet(std::wstring(L"https://api.github.com/repos/") + kRepo + L"/releases/latest", &body, 1 << 20, &error)
                            : ReadFileBytes(fake, &body);
     Release* release = nullptr;
@@ -178,7 +190,7 @@ DWORD WINAPI InstallThread(LPVOID parameter) {
     InstallJob job = *(InstallJob*)parameter;
     delete (InstallJob*)parameter;
     std::string bytes;
-    std::wstring error, fake = Env(L"FLICKERLESS_TEST_DOWNLOAD");
+    std::wstring error, fake = TestSwitch(L"FLICKERLESS_TEST_DOWNLOAD");
     Log(L"update: downloading %ls", fake.empty() ? job.release.url.c_str() : fake.c_str());
     bool ok = fake.empty() ? HttpGet(job.release.url, &bytes, 64 << 20, &error) : ReadFileBytes(fake, &bytes);
     if (!ok) { Done(job.notify, false, L"the download failed: " + error); return 0; }

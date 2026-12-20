@@ -27,6 +27,7 @@
 #include "config.h"
 #include "core.h"
 #include "flicker_test.h"
+#include "gpu.h"
 #include "lfc.h"
 #include "nvidia.h"
 #include "ui.h"
@@ -41,17 +42,26 @@ const wchar_t* kMutexName = L"FlickerlessSingleInstance";
 
 const UINT WM_TRAY = WM_APP + 1;
 const UINT WM_FOCUS_EVENT = WM_APP + 2;
-const UINT WM_LFC_DONE = WM_APP + 3;     // the driver setting helper finished; wParam: lfc::Result
 const UINT WM_OPEN_WINDOW = WM_APP + 4;  // a second start of the exe asks the running one to show its window
 const int kHotkeyId = 1;
 // The app sleeps until Windows reports a focus change. Two timers fill the gaps:
-const UINT_PTR kSafetyTimerId = 1;          // slow and coalescable: edits to apps.txt, anything an event missed
-const UINT kSafetyTimerMs = 2000;
+// The app sleeps until Windows reports a focus change, an edit to apps.txt (a change
+// notification on its folder) or the end of the driver setting's helper. Timers fill the gaps
+// (from VRR De-Flickerer 1.2.0):
+const UINT_PTR kSafetyTimerId = 1;          // slow and coalescable: anything an event missed, a held floor
+const UINT kSafetyTimerMs = 5000;           // still in place, retrying a driver that stopped answering
 const UINT_PTR kUpdateTimerId = 3;          // looks for a new version: soon after start, then once a day
 const UINT kUpdateFirstMs = 20 * 1000, kUpdateEveryMs = 24 * 60 * 60 * 1000;
-const UINT_PTR kFollowUpTimerId = 2;        // quick, and only running while something is due soon
-const UINT kFollowUpTimerMs = 250;
-const uint64_t kSettleMs = 1000;            // how long after a focus change the focus is re-read
+const UINT_PTR kFollowUpTimerId = 2;        // one-shot, set for the next moment something is due
+// While focus moves, Windows can briefly report no or the previous window, so the focus is
+// read again this long after a focus change.
+const uint64_t kSettleStepsMs[] = { 250, 1000 };
+// The NVIDIA driver library stays loaded this long after its last use, so going back and
+// forth between programs does not load and start the driver every time.
+const uint64_t kNvapiIdleMs = 60000;
+// A driver that stopped answering is asked again after this long, twice as long each time.
+const uint64_t kRetryFirstMs = 10000;
+const uint64_t kRetryLongestMs = 300000;
 // The NVIDIA refresh floor is not a mode change, so it can follow the focus closely. The
 // short release delay covers the moment Windows reports no window while focus moves.
 const uint64_t kFloorEngageDelayMs = 0;
@@ -90,20 +100,33 @@ struct App {
     HWND focusedWindow = nullptr;
     DWORD focusedProcess = 0;
     std::wstring focusedExe;            // focused program, lower-case file name ("" for ourselves)
+    std::wstring focusedDevice;         // the monitor it is on, e.g. \\.\DISPLAY1
     std::wstring lastProgram;           // last focused program that is neither us nor the shell
+    std::wstring lastProgramDevice;     // the monitor it was on
     bool lastProgramFullscreen = false; // its window covered the whole screen, as a game's does
     std::vector<std::wstring> menuPrograms;   // the programs the open menu's id blocks stand for
 
+    std::vector<gpu::Adapter> gpus;     // the graphics cards in the PC, whatever their drivers can do
     bool nvidiaPresent = false;         // an NVIDIA driver that can hold the refresh floor
+    nvidia::Status nvidiaStatus = nvidia::Status::NoDriver;
+    int nvidiaDisplays = 0;             // displays an NVIDIA card drives
+    int vrrDisplays = 0;                // of those, how many have G-SYNC on
     core::FocusHold floorHold{kFloorEngageDelayMs, kFloorReleaseDelayMs};
     core::Floor wantedFloor;            // the floor of the listed program that last had focus
-    core::Floor appliedFloor;           // the floor the displays were last given
-    nvidia::DisplayInfo display = {};   // the display the menu's numbers are worked out for (modeHz 0: none)
+    std::wstring wantedDevice;          // and the monitor it was on
+    core::Floor appliedFloor;           // the floor last put on a display
+    std::wstring appliedDevice;         // and that display
+    std::vector<nvidia::DisplayInfo> displays;   // the NVIDIA displays, as last surveyed
+    nvidia::DisplayInfo bestDisplay = {};        // one with G-SYNC on if there is one, the fastest of those (modeHz 0: none)
+    uint64_t retryAt = 0, retryDelay = 0;        // when a driver that does not answer is asked again
+    bool amdRetry = false;              // the AMD driver stopped answering: it is asked again later
+    HANDLE appsWatch = INVALID_HANDLE_VALUE;     // change notification for the folder of apps.txt
     bool amdPresent = false;            // an AMD driver that can switch FreeSync
     core::FocusHold amdHold{kAmdEngageDelayMs, kAmdReleaseDelayMs};
     bool amdWarned = false;
     lfc::State lfc;                     // the frame doubling driver setting on the NVIDIA adapters
     bool lfcBusy = false;               // its helper is running (and may be restarting the driver)
+    HANDLE lfcProcess = nullptr;        // the running helper; the message loop waits for it
     bool lfcTurningOn = false;          // what the running helper does
     bool balloonReapplies = false;      // a click on the current notification sets the driver setting again
 
@@ -121,8 +144,7 @@ struct App {
     std::wstring fixFor;                // the program the fix is held for now, as last announced ("" none)
     std::map<std::wstring, ULONGLONG> announcedAt;   // "on:game.exe" / "off:game.exe" -> when, so alt-tabbing
                                                      // does not bring a notification every time
-    uint64_t settleUntil = 0;           // re-read the focus until then (GetTickCount64)
-    bool followUpTimer = false;
+    uint64_t focusEventAt = 0;          // when focus last changed (GetTickCount64), to read it again shortly after
 };
 App g;
 
@@ -165,13 +187,16 @@ void ShowDialog(const std::wstring& text) {
 }
 
 // A question with Yes and No. FLICKERLESS_TEST_ANSWER (yes or no) answers it without
-// showing it, for the end-to-end test.
+// showing it, for the end-to-end test (the test build only).
 bool AskYesNo(const std::wstring& text, bool warning = false) {
     Log(L"question: %ls", text.c_str());
-    wchar_t test[8] = L"";
     bool yes;
+#ifdef FLICKERLESS_TEST
+    wchar_t test[8] = L"";
     if (GetEnvironmentVariableW(L"FLICKERLESS_TEST_ANSWER", test, 8) && test[0]) yes = test[0] == L'y';
-    else yes = MessageBoxW(nullptr, text.c_str(), kAppName, MB_YESNO | MB_SETFOREGROUND | (warning ? MB_ICONWARNING : MB_ICONQUESTION)) == IDYES;
+    else
+#endif
+    yes = MessageBoxW(nullptr, text.c_str(), kAppName, MB_YESNO | MB_SETFOREGROUND | (warning ? MB_ICONWARNING : MB_ICONQUESTION)) == IDYES;
     Log(L"answer: %ls", yes ? L"yes" : L"no");
     return yes;
 }
@@ -182,7 +207,8 @@ bool AskYesNo(const std::wstring& text, bool warning = false) {
 // "the program the user was just in".
 bool IsShellProcess(const std::wstring& exe) {
     static const wchar_t* kShell[] = { L"explorer.exe", L"shellexperiencehost.exe", L"searchhost.exe", L"searchapp.exe",
-                                       L"startmenuexperiencehost.exe", L"textinputhost.exe", L"lockapp.exe" };
+                                       L"startmenuexperiencehost.exe", L"textinputhost.exe", L"lockapp.exe",
+                                       L"applicationframehost.exe" };   // a Store app's frame whose app was not found
     for (const wchar_t* name : kShell)
         if (exe == name) return true;
     return false;
@@ -200,19 +226,39 @@ bool LooksLikeGame(HWND window) {
     return area.left <= screen.left && area.top <= screen.top && area.right >= screen.right && area.bottom >= screen.bottom;
 }
 
+uint64_t NvapiIdleMs() {
+#ifdef FLICKERLESS_TEST
+    wchar_t test[16] = L"";
+    if (GetEnvironmentVariableW(L"FLICKERLESS_TEST_NVAPI_IDLE_MS", test, 16) && test[0]) return (uint64_t)_wtoi(test);
+#endif
+    return kNvapiIdleMs;
+}
+
 void ReadFocus() {
     HWND window = GetForegroundWindow();
     DWORD pid = 0;
     if (window) GetWindowThreadProcessId(window, &pid);
-    // same window of the same process: the program has not changed, no need to look it up again
-    if (window == g.focusedWindow && pid == g.focusedProcess && !g.focusedExe.empty()) return;
+    g.focusedDevice = MonitorDevice(window);   // every time: the window may have been moved to another monitor
+    // Same window of the same process: the program has not changed, no need to look it up
+    // again, also when it could not be read. Only a Store app's frame is looked at again
+    // until the app inside it shows up.
+    if (window == g.focusedWindow && pid == g.focusedProcess && g.focusedExe != L"applicationframehost.exe") {
+        if (!g.focusedExe.empty() && g.focusedExe == g.lastProgram) g.lastProgramDevice = g.focusedDevice;
+        return;
+    }
     g.focusedWindow = window;
     g.focusedProcess = pid;
     g.focusedExe = pid == GetCurrentProcessId() ? L"" : Lower(core::BaseName(WindowExePath(window)));
     if (!g.focusedExe.empty() && !IsShellProcess(g.focusedExe)) {
         g.lastProgram = g.focusedExe;
+        g.lastProgramDevice = g.focusedDevice;
         g.lastProgramFullscreen = LooksLikeGame(window);
     }
+}
+
+void ScheduleDriverRetry() {
+    g.retryDelay = g.retryDelay ? std::min(g.retryDelay * 2, kRetryLongestMs) : kRetryFirstMs;
+    g.retryAt = GetTickCount64() + g.retryDelay;
 }
 
 // ---------------------------------------------------------------- NVIDIA: refresh floor
@@ -220,60 +266,95 @@ void ReadFocus() {
 // Takes the refresh floor off every display we still owe it to.
 void NvidiaRelease() {
     auto& owed = g.config.nvidiaFloorDisplays;
-    if (owed.empty()) return;
+    if (owed.empty() || !g.nvidiaPresent) return;
     int error = 0;
-    int restored = nvidia::FloorOff(&owed, g.config.nvidiaOwnIntervals, &error);
+    int restored = nvidia::FloorOff(&owed, &g.config.nvidiaOwnIntervals, &error);
     Log(L"nvidia: refresh floor off for %d display(s), %d still owed, code %d", restored, (int)owed.size(), error);
     g.config.SaveSettings();
     if (restored < 0 || error)
-        Notify(L"The NVIDIA driver did not take the refresh floor back (see the log). Restarting the app tries again.", true);
+        Notify(L"The NVIDIA driver did not take the refresh floor back (see the log). Flickerless tries again when the displays change.", true);
 }
 
-// Puts the floor the focused program wants on the displays, or changes the one they hold.
+// Puts the floor the focused program wants on the display it is on, or changes the one held.
 void NvidiaEngage() {
     g.appliedFloor = g.wantedFloor;
+    g.appliedDevice = g.wantedDevice;
     int error = 0;
-    int count = nvidia::FloorOn(g.appliedFloor, &g.config.nvidiaFloorDisplays, &g.config.nvidiaOwnIntervals, &error);
+    int count = nvidia::FloorOn(g.appliedFloor, g.appliedDevice, &g.config.nvidiaFloorDisplays, &g.config.nvidiaOwnIntervals, &error);
     g.config.SaveSettings();   // on disk before anything else, so a crash cannot strand the floor
-    Log(L"nvidia: refresh floor on for %d display(s), code %d", count, error);
+    Log(L"nvidia: refresh floor on for %d display(s) (%ls), code %d", count, g.appliedDevice.empty() ? L"all" : g.appliedDevice.c_str(),
+        error);
     if (count < 0) {
         g.nvidiaPresent = false;
+        g.nvidiaStatus = nvidia::Status::NotAnswering;
         g.floorHold.Reset();
-        Notify(L"The NVIDIA driver stopped answering, so the flicker fix is off until the app is restarted.", true);
+        ScheduleDriverRetry();
+        Notify(L"The NVIDIA driver stopped answering, so flicker reduction is paused. Flickerless asks it again every few seconds "
+               L"to minutes, and when the driver restarts.", true);
     }
 }
 
 // While the floor is held: puts it back if the driver dropped it or the display changed mode.
 void NvidiaKeep() {
-    if (g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty()) nvidia::FloorKeep(g.appliedFloor, g.config.nvidiaOwnIntervals);
+    if (g.nvidiaPresent && g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty())
+        nvidia::FloorKeep(g.appliedFloor, g.config.nvidiaOwnIntervals);
 }
 
-// Looks at the displays: for the log, and to pick the one the menu's numbers are for (one
-// with G-SYNC on if there is one, the fastest of those).
+// Looks at the displays: for the log, and for the numbers the window shows.
 void SurveyDisplays() {
-    g.display = {};
+    g.displays.clear();
+    g.bestDisplay = {};
+    g.nvidiaDisplays = g.vrrDisplays = 0;
     if (!g.nvidiaPresent) return;
     core::Pairs before = g.config.nvidiaOwnIntervals;
-    for (const nvidia::DisplayInfo& display : nvidia::Survey(&g.config.nvidiaOwnIntervals)) {
-        bool better = !g.display.modeHz || (display.vrr && !g.display.vrr) || (display.vrr == g.display.vrr && display.modeHz > g.display.modeHz);
-        if (better) g.display = display;
+    g.displays = nvidia::Survey(&g.config.nvidiaOwnIntervals, g.config.nvidiaFloorDisplays);
+    for (const nvidia::DisplayInfo& display : g.displays) {
+        g.nvidiaDisplays++;
+        if (display.vrr) g.vrrDisplays++;
+        const nvidia::DisplayInfo& best = g.bestDisplay;
+        bool better = !best.modeHz || (display.vrr && !best.vrr) || (display.vrr == best.vrr && display.modeHz > best.modeHz);
+        if (better) g.bestDisplay = display;
     }
     if (g.config.nvidiaOwnIntervals != before) g.config.SaveSettings();
-    g.config.displayMinHz = g.display.ownMinHz;
-    g.config.displayMaxHz = g.display.modeHz;
+    g.config.displayMinHz = g.bestDisplay.ownMinHz;
+    g.config.displayMaxHz = g.bestDisplay.modeHz;
+    if (!g.nvidiaDisplays) Log(L"nvidia: no display is connected to an NVIDIA card");
+    else if (!g.vrrDisplays) Log(L"nvidia: no display is in G-SYNC mode");
 }
 
-// Whether the per-program floor choices can be offered: an NVIDIA display to work them out for.
-bool FloorChoices() { return g.nvidiaPresent && g.display.modeHz != 0; }
+// The NVIDIA display on that monitor, or the best one if it is not one of them.
+const nvidia::DisplayInfo& DisplayOn(const std::wstring& device) {
+    for (const nvidia::DisplayInfo& display : g.displays)
+        if (!device.empty() && lstrcmpiW(display.device.c_str(), device.c_str()) == 0) return display;
+    return g.bestDisplay;
+}
 
-unsigned FloorHzHere(const core::Floor& floor) { return core::FloorHz(floor, g.display.modeHz, g.display.ownMinHz); }
+// The display the window's numbers are worked out for: the one the program the user was just
+// in is on. The floor goes on that program's display only.
+const nvidia::DisplayInfo& PanelDisplay() { return DisplayOn(g.lastProgramDevice); }
+
+// Whether the per-program floor choices can be offered: an NVIDIA display to work them out for.
+bool FloorChoices() { return g.nvidiaPresent && PanelDisplay().modeHz != 0; }
+
+unsigned FloorHzOn(const nvidia::DisplayInfo& display, const core::Floor& floor) {
+    return core::FloorHz(floor, display.modeHz, display.ownMinHz);
+}
+unsigned FloorHzHere(const core::Floor& floor) { return FloorHzOn(PanelDisplay(), floor); }
 
 // False for a floor that changes nothing here because the display does not go lower anyway.
-bool FloorUseful(core::FloorMode mode) { return FloorHzHere({ mode, 0 }) > g.display.ownMinHz; }
+bool FloorUseful(core::FloorMode mode) { return FloorHzHere({ mode, 0 }) > PanelDisplay().ownMinHz; }
 
 // "steady 165 Hz" or "never below 82 Hz"
 std::wstring FloorShortText(const core::Floor& floor) {
     return (floor.mode == core::FloorMode::Steady ? L"steady " : L"never below ") + std::to_wstring(FloorHzHere(floor)) + L" Hz";
+}
+
+// Above half the full rate, a frame rate between half the full rate and the floor has no
+// multiple left in the range the display may use, so it is paced as without VRR.
+std::wstring Uneven(const core::Floor& floor) {
+    unsigned floorHz = FloorHzHere(floor), modeHz = PanelDisplay().modeHz;
+    if (core::FloorKeepsVrr(floorHz, modeHz)) return L"";
+    return L"; from " + std::to_wstring(modeHz / 2) + L" to " + std::to_wstring(floorHz) + L" fps games may stutter";
 }
 
 // The same with what it means for the user, for the menu.
@@ -284,8 +365,8 @@ std::wstring FloorMenuText(const core::Floor& floor) {
     case core::FloorMode::Game:
         if (LfcActive()) return L"Never below " + hz + L" Hz: VRR keeps working (for games that still flicker, e.g. on loading screens)";
         return L"Never below " + hz + L" Hz: VRR keeps working (best for games)";
-    case core::FloorMode::Strong: return L"Never below " + hz + L" Hz: less flicker, VRR only above " + hz + L" fps";
-    case core::FloorMode::Custom: return L"Never below " + hz + L" Hz (set by hand in the program list)";
+    case core::FloorMode::Strong: return L"Never below " + hz + L" Hz: less flicker, VRR only above " + hz + L" fps" + Uneven(floor);
+    case core::FloorMode::Custom: return L"Never below " + hz + L" Hz (set by hand in the program list)" + Uneven(floor);
     }
     return L"";
 }
@@ -305,7 +386,7 @@ void SetNvidiaFix(bool enabled) {
 // Gives FreeSync back to every display we still owe it to.
 void AmdRelease() {
     auto& owed = g.config.amdOffDisplays;
-    if (owed.empty()) return;
+    if (owed.empty() || !g.amdPresent) return;
     int count = (int)owed.size(), error = 0;
     int restored = AmdFreeSyncOn(owed.data(), &count, &error);
     Log(L"amd: FreeSync back on for %d display(s), %d still owed, code %d", restored, restored < 0 ? (int)owed.size() : count, error);
@@ -321,8 +402,11 @@ void AmdEngage() {
     Log(L"amd: FreeSync off for %d display(s), code %d", count, error);
     if (count < 0) {
         g.amdPresent = false;
+        g.amdRetry = true;
         g.amdHold.Reset();
-        Notify(L"The AMD driver stopped answering, so the flicker fix is off until the app is restarted.", true);
+        AmdShutdown();   // started afresh when it is asked again
+        ScheduleDriverRetry();
+        Notify(L"The AMD driver stopped answering, so flicker reduction is paused until it answers again.", true);
         return;
     }
     auto& owed = g.config.amdOffDisplays;
@@ -348,6 +432,54 @@ void SetAmdFix(bool enabled) {
     }
 }
 
+// ---------------------------------------------------------------- which drivers can be used
+
+// Finds out which drivers can reduce flicker. At start everything is asked and logged. Later, on
+// a display change (which is what installing, updating or restarting a graphics driver looks
+// like), only a driver that was not usable is asked again. True if that changed anything.
+bool ProbeDrivers(bool atStart) {
+    bool hadNvidia = g.nvidiaPresent, hadAmd = g.amdPresent, amdWasStuck = g.amdRetry;
+    bool wantAmd = g.config.experimental;   // the FreeSync switch is not yet tested on real hardware
+    nvidia::Status nvidiaBefore = g.nvidiaStatus;
+    if (!atStart && hadNvidia && (hadAmd || !wantAmd)) return false;
+    g.gpus = gpu::List();
+    if (!hadNvidia) {
+        g.nvidiaStatus = nvidia::Probe();
+        g.nvidiaPresent = g.nvidiaStatus == nvidia::Status::Ready;
+    }
+    if (!hadAmd && wantAmd) {
+        AmdShutdown();   // asks afresh
+        g.amdPresent = AmdAvailable() != 0;
+        if (!AmdFixOn()) AmdShutdown();   // the driver library is only kept loaded while the fix is in use
+        if (g.amdPresent) g.amdRetry = false;
+    }
+    // A driver that is there but does not answer is asked again later; one that is not there
+    // only shows up with a display change (which installing a driver brings).
+    bool waiting = (!g.nvidiaPresent && g.nvidiaStatus == nvidia::Status::NotAnswering) || (!g.amdPresent && g.amdRetry);
+    if (!waiting) g.retryAt = g.retryDelay = 0;
+    else if (!g.retryAt) ScheduleDriverRetry();
+    if (atStart) {
+        for (const gpu::Adapter& adapter : g.gpus)
+            Log(L"graphics card: %ls (%ls, driver %ls, %ls)", adapter.name.empty() ? L"?" : adapter.name.c_str(), gpu::VendorName(adapter.vendor),
+                adapter.driverVersion.empty() ? L"unknown" : adapter.driverVersion.c_str(),
+                adapter.disabled ? L"disabled" : adapter.drivesDisplay ? L"drives a display" : L"no display connected");
+        if (g.gpus.empty()) Log(L"graphics card: none found");
+        if (g.nvidiaStatus == nvidia::Status::TooOld) Log(L"nvidia: the driver is too old for the refresh floor; an update is needed");
+        if (g.nvidiaStatus == nvidia::Status::NotAnswering) Log(L"nvidia: the driver does not answer yet; it is asked again shortly");
+        return false;
+    }
+    if (g.nvidiaPresent == hadNvidia && g.amdPresent == hadAmd) return false;
+    Log(L"drivers changed: nvidia %d, amd %d", g.nvidiaPresent, g.amdPresent);
+    if (g.nvidiaPresent && !hadNvidia) {
+        Log(L"nvidia: the driver answers%ls", nvidiaBefore == nvidia::Status::NotAnswering ? L" again" : L"");
+        Notify(L"The NVIDIA driver is ready: the games you switched on get their flicker reduced again.");
+    } else if (g.amdPresent && !hadAmd) {
+        Notify(amdWasStuck && g.config.amdFix ? L"The AMD driver answers again: listed programs get their flicker reduced again."
+                                              : L"An AMD driver was found. Switch the AMD fix on in the tray menu.");
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- deciding what to do
 
 void DriveHold(core::FocusHold& hold, bool listedFocused, void (*engage)(), void (*release)()) {
@@ -365,18 +497,31 @@ std::wstring StatusText(const std::wstring& exe, bool listed) {
     bool freeSyncOff = g.amdHold.Engaged() && !g.config.amdOffDisplays.empty();
     std::wstring floor = g.appliedFloor.mode == core::FloorMode::Steady
                              ? L"refresh rate held steady"
-                             : L"refresh rate kept at " + std::to_wstring(FloorHzHere(g.appliedFloor)) + L" Hz or more";
+                             : L"refresh rate kept at " + std::to_wstring(FloorHzOn(DisplayOn(g.appliedDevice), g.appliedFloor)) + L" Hz or more";
     if (floorHeld && freeSyncOff) return exe + L": " + floor + L", FreeSync held off";
     if (floorHeld) return exe + L": " + floor;
     if (freeSyncOff) return exe + L": FreeSync held off";
     if (AmdFixOn() && g.amdHold.Pending()) return exe + L": FreeSync about to be switched off";
     if (!g.nvidiaPresent && !g.amdPresent) return exe + L": listed, but no NVIDIA or AMD driver was found";
     if (!NvidiaFixOn() && !AmdFixOn()) return exe + L": listed, but the fix is switched off";
+    if (NvidiaFixOn() && !AmdFixOn() && !g.nvidiaDisplays) return exe + L": listed, but no display is connected to the NVIDIA card";
     return exe + L": listed, but no display is in VRR mode";
 }
 
 void UpdateTestStatus(bool testing);
 void AnnounceFix(const std::wstring& exe, bool held);
+
+// The next moment something is due without a focus change: an engage or release delay
+// running out, or a second look at a focus that is still settling. 0 if nothing is.
+uint64_t NextDue(uint64_t now) {
+    uint64_t due = 0;
+    auto sooner = [&](uint64_t at) { if (!due || at < due) due = at; };
+    if (NvidiaFixOn() && g.floorHold.Pending()) sooner(now + g.floorHold.DueInMs(now));
+    if (AmdFixOn() && g.amdHold.Pending()) sooner(now + g.amdHold.DueInMs(now));
+    for (uint64_t step : kSettleStepsMs)
+        if (g.focusEventAt && g.focusEventAt + step > now) { sooner(g.focusEventAt + step); break; }
+    return due;
+}
 
 void UpdateState() {
     ReadFocus();
@@ -387,9 +532,11 @@ void UpdateState() {
     if (NvidiaFixOn()) {
         if (app) g.wantedFloor = app->floor;
         else if (testing && g.testFix) g.wantedFloor = { g.testMode, 0 };
+        if (listed) g.wantedDevice = g.focusedDevice;
         DriveHold(g.floorHold, listed, NvidiaEngage, NvidiaRelease);
-        // focus went straight to a program with another floor, or its floor was changed in the menu
-        if (listed && g.floorHold.Engaged() && g.wantedFloor != g.appliedFloor) NvidiaEngage();
+        // focus went straight to a program with another floor or on another monitor, or its
+        // floor was changed in the window
+        if (listed && g.floorHold.Engaged() && (g.wantedFloor != g.appliedFloor || g.wantedDevice != g.appliedDevice)) NvidiaEngage();
     }
     if (AmdFixOn()) DriveHold(g.amdHold, listed, AmdEngage, AmdRelease);
 
@@ -403,14 +550,13 @@ void UpdateState() {
         Log(L"focus: %ls", status.c_str());
     }
 
-    // The quick timer runs only while something is due soon: an engage or release delay, or
-    // a focus change that is still settling.
-    bool followUp = (NvidiaFixOn() && g.floorHold.Pending()) || (AmdFixOn() && g.amdHold.Pending()) || GetTickCount64() < g.settleUntil;
-    if (followUp != g.followUpTimer) {
-        g.followUpTimer = followUp;
-        if (followUp) SetTimer(g.window, kFollowUpTimerId, kFollowUpTimerMs, nullptr);
-        else KillTimer(g.window, kFollowUpTimerId);
-    }
+    // One timer, set for exactly the next moment something is due, rather than one that
+    // keeps firing while anything is.
+    uint64_t now = GetTickCount64();
+    uint64_t due = NextDue(now);
+    if (due) SetTimer(g.window, kFollowUpTimerId, (UINT)std::max<uint64_t>(due - now, USER_TIMER_MINIMUM), nullptr);
+    else KillTimer(g.window, kFollowUpTimerId);
+    nvidia::UnloadIfIdle(NvapiIdleMs());
 }
 
 // A short notification when the fix starts or stops for a program (Settings: notifyFix).
@@ -447,10 +593,10 @@ void UpdateTestStatus(bool testing) {
     else if (g.floorHold.Pending()) fix = L"putting the refresh floor on...";
     else fix = L"no display is in G-SYNC mode, so there is nothing to hold (is G-SYNC switched on?)";
     if (::FloorChoices() && g.testFix) floor = L"Floor: " + FloorShortText({ g.testMode, 0 });
-    if (g.display.modeHz)
-        driver = L"Display: " + std::to_wstring(g.display.modeHz) + L" Hz" +
-                 (g.display.ownMinHz ? L", goes down to " + std::to_wstring(g.display.ownMinHz) + L" Hz by itself" : L"") +
-                 (g.display.vrr ? L", G-SYNC on" : L", G-SYNC looks off");
+    if (PanelDisplay().modeHz)
+        driver = L"Display: " + std::to_wstring(PanelDisplay().modeHz) + L" Hz" +
+                 (PanelDisplay().ownMinHz ? L", goes down to " + std::to_wstring(PanelDisplay().ownMinHz) + L" Hz by itself" : L"") +
+                 (PanelDisplay().vrr ? L", G-SYNC on" : L", G-SYNC looks off");
     flicker_test::SetStatus(fix, floor, driver);
 }
 
@@ -483,7 +629,7 @@ void OnFlickerTest(WPARAM code, LPARAM value) {
         break;
     }
     }
-    g.settleUntil = GetTickCount64() + kSettleMs;
+    g.focusEventAt = GetTickCount64();
     UpdateState();
 }
 
@@ -502,7 +648,7 @@ void ToggleProgram(const std::wstring& exe, bool likeGame, bool fromHotkey = fal
         // A floor would bring frame doubling back above the display's minimum (see OnLfcDone).
         MessageBeep(MB_ICONASTERISK);
         Log(L"%ls not added: a game, and the frame doubling setting is on", exe.c_str());
-        Notify(exe + L" was not added: \"Fix flicker in games near 60 fps\" already covers games. If it still flickers, "
+        Notify(exe + L" was not added: \"Reduce flicker in games near 60 fps\" already covers games. If it still flickers, "
                L"for example on loading screens, add it from the tray menu.");
         return;
     }
@@ -593,18 +739,72 @@ void OnUpdateInstalled(bool started, std::wstring* message) {
     delete message;
 }
 
+bool ReloadApps() {
+    if (!g.config.ReloadAppsIfChanged()) return false;
+    Log(L"app list reloaded, %d programs", (int)g.config.apps.size());
+    ui::Refresh();
+    return true;
+}
+
+// The folder of apps.txt changed (the log and settings.ini are there too).
+void OnAppsFolderChanged() {
+    if (!FindNextChangeNotification(g.appsWatch)) {
+        FindCloseChangeNotification(g.appsWatch);
+        g.appsWatch = INVALID_HANDLE_VALUE;   // the safety timer looks at the file instead
+    }
+    if (ReloadApps()) UpdateState();
+}
+
+void CheckLfc();
+
+// The displays changed (mode, G-SYNC switched, monitor connected, driver installed, restarted
+// or updated) or the PC woke up.
+void OnDisplaysChanged() {
+    nvidia::UnloadIfIdle(0);   // a driver that was restarted is best started afresh
+    ProbeDrivers(false);
+    SurveyDisplays();
+    CheckLfc();   // a driver update restarts the driver, which changes the display mode
+    // A display that was not connected or not in VRR mode when its floor came off, or its
+    // FreeSync was due back on, is owed that still: now may be the moment. (Not while the
+    // driver setting's helper restarts the driver: OnLfcDone tries when it is done.)
+    if (!g.floorHold.Engaged() && !g.lfcBusy) NvidiaRelease();
+    if (!g.amdHold.Engaged() && g.amdPresent && !g.config.amdOffDisplays.empty()) {
+        AmdRelease();
+        if (!AmdFixOn()) AmdShutdown();
+    }
+    UpdateState();
+    // While a listed program has focus: put the floor on again. A mode change can reset it,
+    // a new refresh rate needs a new one, and G-SYNC may just have been switched on.
+    if (NvidiaFixOn() && g.floorHold.Engaged()) {
+        if (g.config.FindApp(g.focusedExe) || (g.testWindow && g.focusedWindow == g.testWindow)) NvidiaEngage();
+        else NvidiaKeep();
+    }
+    ui::Refresh();   // the window shows the display's refresh rate
+}
+
+// Asks a driver that did not answer again, when that is due.
+void RetryDrivers() {
+    if (!g.retryAt || GetTickCount64() < g.retryAt) return;
+    g.retryAt = 0;   // ProbeDrivers schedules the next try if it is still needed
+    OnDisplaysChanged();
+}
+
+// The follow-up timer drives the engage and release delays; the safety timer catches
+// anything no event announced, checks a held floor, and asks a driver that stopped
+// answering again.
 void OnTimer(UINT_PTR id) {
     if (id == kUpdateTimerId) {
         SetTimer(g.window, kUpdateTimerId, kUpdateEveryMs, nullptr);   // from now on once a day
         if (g.config.autoUpdate) CheckForUpdate();
         return;
     }
-    if (g.config.ReloadAppsIfChanged()) {
-        Log(L"app list reloaded, %d programs", (int)g.config.apps.size());
-        ui::Refresh();
-    }
+    if (id == kFollowUpTimerId) KillTimer(g.window, kFollowUpTimerId);   // one-shot: UpdateState sets the next
+    if (id == kSafetyTimerId && g.appsWatch == INVALID_HANDLE_VALUE) ReloadApps();   // no change notification
     UpdateState();
-    if (id == kSafetyTimerId) NvidiaKeep();
+    if (id == kSafetyTimerId) {
+        NvidiaKeep();
+        RetryDrivers();
+    }
 }
 
 
@@ -614,7 +814,7 @@ void OnTimer(UINT_PTR id) {
 // setting, and the rate it only doubles below with the fix. Zeros if the range is unknown.
 core::DoublingPoint OwnDoubling() {
     if (!FloorChoices()) return {};
-    return core::DoublingFps(g.display.modeHz, g.display.ownMinHz, core::kFrameSplitDefault);
+    return core::DoublingFps(PanelDisplay().modeHz, PanelDisplay().ownMinHz, core::kFrameSplitDefault);
 }
 
 std::wstring Fps(double fps) { return std::to_wstring((int)(fps + 0.5)); }
@@ -632,7 +832,7 @@ std::vector<std::wstring> ProgramsWithLowFloor() {
     std::vector<std::wstring> found;
     if (!FloorChoices()) return found;
     for (const core::App& app : g.config.apps)
-        if (app.floor.mode != core::FloorMode::Steady && FloorHzHere(app.floor) > g.display.ownMinHz) found.push_back(app.exe);
+        if (app.floor.mode != core::FloorMode::Steady && FloorHzHere(app.floor) > PanelDisplay().ownMinHz) found.push_back(app.exe);
     return found;
 }
 
@@ -654,7 +854,7 @@ void CheckLfc() {
     if (g.config.lfcFix && !LfcActive() && g.config.lfcNoticed != g.lfc.driverVersion) {
         g.config.lfcNoticed = g.lfc.driverVersion;
         save = true;
-        Notify(L"The NVIDIA driver was updated or reinstalled, and that reset \"Fix flicker in games near 60 fps\". "
+        Notify(L"The NVIDIA driver was updated or reinstalled, and that reset \"Reduce flicker in games near 60 fps\". "
                L"Click here to set it again.", true);
         g.balloonReapplies = true;
     }
@@ -679,7 +879,8 @@ void RunLfcHelper(bool on) {
     g.lfcBusy = true;
     g.lfcTurningOn = on;
     int result = 0;
-    if (!lfc::StartHelper(g.window, WM_LFC_DONE, arguments, &result)) {
+    g.lfcProcess = lfc::StartHelper(g.window, arguments, &result);   // the message loop waits for it
+    if (!g.lfcProcess) {
         g.lfcBusy = false;
         Notify(result == lfc::kCancelled ? L"Nothing was changed: Windows did not get administrator permission."
                                          : L"The driver setting could not be changed: the helper did not start (see the log).", true);
@@ -693,7 +894,7 @@ void OnLfcCommand() {
     g.lfc = lfc::Read();
     if (!g.lfc.adapters) { Notify(L"No NVIDIA graphics card was found, so there is no driver setting to change.", true); return; }
     std::wstring range = OwnDoublingText();
-    std::wstring minimum = FloorChoices() && g.display.ownMinHz ? std::to_wstring(g.display.ownMinHz) : L"";
+    std::wstring minimum = FloorChoices() && PanelDisplay().ownMinHz ? std::to_wstring(PanelDisplay().ownMinHz) : L"";
     if (LfcActive()) {
         if (!AskYesNo(L"Go back to the NVIDIA driver's own frame doubling?\n\n"
                       L"Games running at " + range + L" can flicker again.\n\n"
@@ -705,12 +906,12 @@ void OnLfcCommand() {
     std::wstring display = minimum.empty() || !OwnDoubling().starts
         ? L"On most fast displays the NVIDIA driver starts showing every frame twice at about 60 fps, long before the "
           L"display's own lowest refresh rate."
-        : L"Your " + std::to_wstring(g.display.modeHz) + L" Hz display can go down to " + minimum + L" Hz, but the NVIDIA driver "
+        : L"Your " + std::to_wstring(PanelDisplay().modeHz) + L" Hz display can go down to " + minimum + L" Hz, but the NVIDIA driver "
           L"starts showing every frame twice when a game drops below " + Fps(OwnDoubling().starts) + L" fps, and only stops again above " +
           Fps(OwnDoubling().stops) + L" fps.";
     std::wstring after = minimum.empty() ? L"only below the display's own lowest refresh rate, where it is needed"
                                          : L"only below " + minimum + L" fps, where it is needed";
-    if (!AskYesNo(L"Fix flicker in games near 60 fps\n\n" + display + L" A game running near that keeps jumping between two "
+    if (!AskYesNo(L"Reduce flicker in games near 60 fps\n\n" + display + L" A game running near that keeps jumping between two "
                   L"refresh rates, about one and two times its frame rate, and an OLED panel shows every jump as a change in brightness.\n\n"
                   L"This changes a hidden setting of the graphics driver so that it doubles frames " + after + L".\n\n"
                   L"\x2022 It applies to all games and programs, also while this app is closed.\n"
@@ -737,7 +938,7 @@ void OnLfcDone(int result) {
     g.config.SaveSettings();
     SurveyDisplays();
     UpdateState();
-    std::wstring minimum = FloorChoices() && g.display.ownMinHz ? std::to_wstring(g.display.ownMinHz) + L" fps" : L"the display's own minimum";
+    std::wstring minimum = FloorChoices() && PanelDisplay().ownMinHz ? std::to_wstring(PanelDisplay().ownMinHz) + L" fps" : L"the display's own minimum";
     if (result == lfc::kNoAdapter) { Notify(L"No NVIDIA graphics card was found, so nothing was changed.", true); return; }
     if (result != lfc::kDone && result != lfc::kNeedsReboot) { Notify(L"The driver setting could not be changed (see the log).", true); return; }
     bool reboot = result == lfc::kNeedsReboot;
@@ -796,11 +997,11 @@ HMENU ProgramMenu(size_t block, const core::App& app, bool withHotkey) {
     HMENU menu = CreatePopupMenu();
     UINT base = ID_PROGRAM_BASE + (UINT)block * kProgramIdBlock;
     if (FloorChoices()) {
-        std::wstring range = L"While it has focus, on your " + std::to_wstring(g.display.modeHz) + L" Hz display";
-        if (g.display.ownMinHz) range += L" (which can go down to " + std::to_wstring(g.display.ownMinHz) + L" Hz)";
+        std::wstring range = L"While it has focus, on your " + std::to_wstring(PanelDisplay().modeHz) + L" Hz display";
+        if (PanelDisplay().ownMinHz) range += L" (which can go down to " + std::to_wstring(PanelDisplay().ownMinHz) + L" Hz)";
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, (range + L":").c_str());
         if (LfcActive() && app.floor.mode != core::FloorMode::Steady)
-            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"(With \"Fix flicker in games near 60 fps\" on, frames are doubled again below this floor)");
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"(With \"Reduce flicker in games near 60 fps\" on, frames are doubled again below this floor)");
         for (core::FloorMode mode : { core::FloorMode::Steady, core::FloorMode::Game, core::FloorMode::Strong }) {
             bool chosen = app.floor.mode == mode;
             if (!chosen && mode != core::FloorMode::Steady && !FloorUseful(mode)) continue;   // would change nothing on this display
@@ -828,7 +1029,7 @@ void ShowMenu() {
     if (!g.newer.version.empty() && !g.updateInstalling) AppendMenuW(menu, MF_STRING, ID_INSTALL_UPDATE, (L"Update to " + g.newer.version).c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     note(L"Watching " + std::to_wstring(apps.size()) + (apps.size() == 1 ? L" program" : L" programs"));
-    if (!g.nvidiaPresent && !g.amdPresent) note(L"No NVIDIA or AMD driver found: nothing to fix flicker with");
+    if (!g.nvidiaPresent && !g.amdPresent) note(L"No NVIDIA or AMD driver found: nothing to reduce flicker with");
     if (g.config.hotkey.key && !g.hotkeyOk) note(L"Hotkey " + HotkeyText() + L" is taken by another program");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
@@ -858,15 +1059,15 @@ void ShowMenu() {
     bool both = g.nvidiaPresent && g.amdPresent;
     if (g.nvidiaPresent)
         AppendMenuW(menu, MF_STRING | (g.config.nvidiaFloor ? MF_CHECKED : 0), ID_NVIDIA_FIX,
-                    both ? L"NVIDIA: fix flicker for listed programs" : L"Fix flicker for listed programs");
+                    both ? L"NVIDIA: reduce flicker for listed programs" : L"Reduce flicker for listed programs");
     if (g.amdPresent)
         AppendMenuW(menu, MF_STRING | (g.config.amdFix ? MF_CHECKED : 0), ID_AMD_FIX,
-                    both ? L"AMD: fix flicker for listed programs (switches FreeSync off)"
-                         : L"Fix flicker for listed programs (switches FreeSync off)");
+                    both ? L"AMD: reduce flicker for listed programs (switches FreeSync off)"
+                         : L"Reduce flicker for listed programs (switches FreeSync off)");
     if (g.lfc.adapters) {
-        std::wstring text = L"Fix flicker in games near 60 fps...";
-        if (g.lfcBusy) text = L"Fix flicker in games near 60 fps: changing the driver setting...";
-        else if (g.config.lfcFix && !LfcActive()) text = L"Fix flicker in games near 60 fps: reset by a driver update, click to set again...";
+        std::wstring text = L"Reduce flicker in games near 60 fps...";
+        if (g.lfcBusy) text = L"Reduce flicker in games near 60 fps: changing the driver setting...";
+        else if (g.config.lfcFix && !LfcActive()) text = L"Reduce flicker in games near 60 fps: reset by a driver update, click to set again...";
         AppendMenuW(menu, MF_STRING | (LfcActive() && !g.lfcBusy ? MF_CHECKED : 0) | (g.lfcBusy ? MF_GRAYED : 0), ID_LFC_FIX, text.c_str());
     }
     if (g.nvidiaPresent || g.amdPresent || g.lfc.adapters) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -945,9 +1146,6 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             OnLfcCommand();
         }
         return 0;
-    case WM_LFC_DONE:
-        OnLfcDone((int)wParam);
-        return 0;
     case WM_OPEN_WINDOW:
         ui::Open(g.instance);
         return 0;
@@ -972,17 +1170,20 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_FOCUS_EVENT:
         // While focus moves, Windows can briefly report no or the previous window, so the
-        // focus is read again a few times over the next second.
-        g.settleUntil = GetTickCount64() + kSettleMs;
+        // focus is read again shortly after (kSettleStepsMs).
+        g.focusEventAt = GetTickCount64();
         UpdateState();
         return 0;
-    case WM_DISPLAYCHANGE:
-        ui::Refresh();   // the window shows the display's refresh rate
-        SurveyDisplays();
-        CheckLfc();   // a driver update restarts the driver, which changes the display mode
-        UpdateState();
-        NvidiaKeep();   // a mode change can reset the floor, and a new refresh rate needs a new one
+    case WM_DISPLAYCHANGE:   // also what a driver installed, updated or restarted looks like
+        OnDisplaysChanged();
         return 0;
+    case WM_POWERBROADCAST:
+        // Waking up can reset the driver's adaptive sync state without a display change.
+        if (wParam == PBT_APMRESUMEAUTOMATIC) {
+            Log(L"resumed from sleep");
+            OnDisplaysChanged();
+        }
+        return TRUE;
     case WM_ENDSESSION:
         if (wParam) ReleaseEverything();   // shutdown or sign-out
         return 0;
@@ -990,6 +1191,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         flicker_test::Stop();
         ui::Close();
         ReleaseEverything();
+        nvidia::Shutdown();
         Shell_NotifyIconW(NIM_DELETE, &g.tray);
         PostQuitMessage(0);
         return 0;
@@ -1026,15 +1228,13 @@ bool CreateTrayWindow() {
 void ShowWelcome() {
     std::wstring text = L"Flickerless runs in the system tray, next to the clock. Switch on the games that flicker in its window.";
     if (g.hotkeyOk) text += L" " + HotkeyText() + L" adds the program in front.";
-    if (!g.nvidiaPresent) text = L"Flickerless runs in the system tray. No NVIDIA graphics driver was found, so there is nothing to fix flicker with.";
+    if (!g.nvidiaPresent) text = L"Flickerless runs in the system tray. No NVIDIA graphics driver was found, so there is nothing to reduce flicker with.";
     Notify(text, !g.nvidiaPresent);
 }
 
 // Finds the drivers and puts right whatever an earlier run left behind.
 void StartFixes() {
-    g.nvidiaPresent = nvidia::Available();
-    // AMD: only with experimental=1, as its FreeSync switch is not yet tested on real hardware
-    g.amdPresent = g.config.experimental && AmdAvailable() != 0;
+    ProbeDrivers(true);
     Log(L"started: %d programs, nvidia %d (refresh floor %ls), amd %d (FreeSync switch %ls)", (int)g.config.apps.size(),
         g.nvidiaPresent, g.config.nvidiaFloor ? L"on" : L"off", g.amdPresent, g.config.amdFix ? L"on" : L"off");
     if (g.nvidiaPresent && !g.config.nvidiaFloorDisplays.empty()) {
@@ -1078,6 +1278,9 @@ int RunApp() {
     g.config.LoadSettings();
     if (!g.config.hotkeyInFile) g.config.SaveSettings();   // so the hotkey can be found and changed there
     g.config.LoadApps();
+    RefreshAutostart();   // the exe may have been moved since autostart was switched on
+    // apps.txt edited by hand is picked up at once, without polling the file
+    g.appsWatch = FindFirstChangeNotificationW(g.config.dirPath.c_str(), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
     if (!CreateTrayWindow()) return 1;
     StartFixes();
 
@@ -1108,11 +1311,36 @@ int RunApp() {
         ui::Open(g.instance);
     }
 
-    MSG message;
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    // Waits for window messages, the driver setting's helper and edits to apps.txt at once.
+    for (bool quit = false; !quit;) {
+        HANDLE handles[2];
+        DWORD count = 0;
+        if (g.lfcProcess) handles[count++] = g.lfcProcess;
+        if (g.appsWatch != INVALID_HANDLE_VALUE) handles[count++] = g.appsWatch;
+        DWORD woke = MsgWaitForMultipleObjectsEx(count, handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (woke < WAIT_OBJECT_0 + count) {
+            HANDLE signalled = handles[woke - WAIT_OBJECT_0];
+            if (signalled == g.lfcProcess) {
+                g.lfcProcess = nullptr;
+                OnLfcDone(lfc::HelperResult(signalled));
+                ui::Refresh();
+            } else {
+                OnAppsFolderChanged();
+            }
+            continue;
+        }
+        if (woke == WAIT_FAILED && g.appsWatch != INVALID_HANDLE_VALUE) {   // never spin: drop the folder watch
+            FindCloseChangeNotification(g.appsWatch);
+            g.appsWatch = INVALID_HANDLE_VALUE;
+        }
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) { quit = true; break; }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
+    if (g.appsWatch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(g.appsWatch);
 
     for (HWINEVENTHOOK hook : hooks)
         if (hook) UnhookWinEvent(hook);
@@ -1131,13 +1359,13 @@ namespace host {
 std::wstring Status() {
     if (!g.nvidiaPresent) {
         if (g.amdPresent) return L"AMD graphics found (experimental FreeSync switch, in the tray menu)";
-        return L"No NVIDIA graphics driver found, so there is nothing to fix flicker with";
+        return L"No NVIDIA graphics driver found, so there is nothing to reduce flicker with";
     }
     std::wstring text = L"NVIDIA graphics found";
-    if (g.display.modeHz) {
-        text += L"  \x00B7  " + std::to_wstring(g.display.modeHz) + L" Hz display";
-        if (g.display.ownMinHz) text += L", goes down to " + std::to_wstring(g.display.ownMinHz) + L" Hz by itself";
-        if (!g.display.vrr) text += L"  \x00B7  G-SYNC looks switched off";
+    if (PanelDisplay().modeHz) {
+        text += L"  \x00B7  " + std::to_wstring(PanelDisplay().modeHz) + L" Hz display";
+        if (PanelDisplay().ownMinHz) text += L", goes down to " + std::to_wstring(PanelDisplay().ownMinHz) + L" Hz by itself";
+        if (!PanelDisplay().vrr) text += L"  \x00B7  G-SYNC looks switched off";
     }
     if (!g.config.nvidiaFloor) text += L"  \x00B7  the fix is switched off";
     return text;

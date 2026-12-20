@@ -109,7 +109,7 @@ Window::Window(App* app) : app_(app) {
     // ---- Settings
     auto* settingsPage = new QWidget();
     auto* s = new QVBoxLayout(settingsPage);
-    fixOn_ = new QCheckBox("Fix flicker");
+    fixOn_ = new QCheckBox("Reduce flicker");
     s->addWidget(fixOn_);
     s->addWidget(Dim("While a game or program that is switched on has focus, VRR is switched off on its screen, so its "
                      "brightness cannot flicker. When it loses focus, the screen's own VRR setting comes back.\n"

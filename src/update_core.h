@@ -8,7 +8,7 @@
 
 namespace update {
 
-const wchar_t* const kVersion = L"1.1.0";   // this build; keep in step with res/app.rc
+const wchar_t* const kVersion = L"1.2.0";   // this build; keep in step with res/app.rc
 const wchar_t* const kRepo = L"LankyFranky89/flickerless";
 
 // "v1.2.10" or "1.2.10" -> {1, 2, 10}. Anything after the numbers ("-beta") is ignored.

@@ -1,4 +1,5 @@
-// Modified for Flickerless (LankyFranky89, 2026): own folder name, games the user added, experimental switch.
+// Modified for Flickerless (LankyFranky89, 2026): own folder name, games the user added, names given to games,
+// experimental switch; with VRR De-Flickerer 1.2.0's one-piece settings write and autostart refresh.
 #include "config.h"
 #include "core.h"
 #include "util.h"
@@ -19,6 +20,7 @@ void Config::InitPaths() {
     SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appData);
     std::wstring dir = std::wstring(appData) + L"\\Flickerless";
     CreateDirectoryW(dir.c_str(), nullptr);
+    dirPath = dir;
     appsPath = dir + L"\\apps.txt";
     iniPath = dir + L"\\settings.ini";
     logPath = dir + L"\\log.txt";
@@ -81,29 +83,46 @@ void Config::LoadSettings() {
     }
 }
 
+// The whole file at once, and only when something in it changed: the owed displays are
+// saved at every engage and release. Written beside it first and then moved over it, so a
+// crash can never leave half a file. (From VRR De-Flickerer 1.2.0; here with Flickerless's
+// own keys and the [names] section of the names given to games.)
 void Config::SaveSettings() const {
-    auto put = [this](const wchar_t* key, const std::wstring& value) {
-        WritePrivateProfileStringW(kSection, key, value.c_str(), iniPath.c_str());
-    };
-    put(L"nvidiaFloor", nvidiaFloor ? L"1" : L"0");
-    put(L"nvidiaFloorHeld", core::FormatIds(nvidiaFloorDisplays));
-    put(L"nvidiaOwnInterval", core::FormatPairs(nvidiaOwnIntervals));
-    put(L"amd", amdFix ? L"1" : L"0");
-    put(L"amdOff", core::FormatIds(amdOffDisplays));
-    put(L"lfcFix", lfcFix ? L"1" : L"0");
-    put(L"lfcBefore", lfcBefore);
-    put(L"lfcDriver", lfcDriver);
-    put(L"lfcNoticed", lfcNoticed);
-    put(L"welcomed", welcomed ? L"1" : L"0");
-    if (experimental) put(L"experimental", L"1");
-    put(L"notifyFix", notifyFix ? L"1" : L"0");
-    put(L"autoUpdate", autoUpdate ? L"1" : L"0");
-    put(L"updateAnnounced", updateAnnounced);
     std::wstring exes;
     for (const std::wstring& exe : gameExes) exes += (exes.empty() ? L"" : L"|") + exe;
-    put(L"gameExes", exes);
-    WritePrivateProfileStringW(kSection, L"gameFolders", nullptr, iniPath.c_str());   // from 1.1, no longer used
-    put(L"hotkey", core::FormatHotkey(hotkey));
+    std::vector<std::pair<std::wstring, std::wstring>> entries = {
+        { L"nvidiaFloor", nvidiaFloor ? L"1" : L"0" },
+        { L"nvidiaFloorHeld", core::FormatIds(nvidiaFloorDisplays) },
+        { L"nvidiaOwnInterval", core::FormatPairs(nvidiaOwnIntervals) },
+        { L"amd", amdFix ? L"1" : L"0" },
+        { L"amdOff", core::FormatIds(amdOffDisplays) },
+        { L"lfcFix", lfcFix ? L"1" : L"0" },
+        { L"lfcBefore", lfcBefore },
+        { L"lfcDriver", lfcDriver },
+        { L"lfcNoticed", lfcNoticed },
+        { L"welcomed", welcomed ? L"1" : L"0" },
+        { L"notifyFix", notifyFix ? L"1" : L"0" },
+        { L"autoUpdate", autoUpdate ? L"1" : L"0" },
+        { L"updateAnnounced", updateAnnounced },
+        { L"gameExes", exes },
+        { L"hotkey", core::FormatHotkey(hotkey) },
+    };
+    if (experimental) entries.push_back({ L"experimental", L"1" });
+    std::wstring text = core::FormatIni(kSection, entries);
+    if (!gameNames.empty()) {
+        std::vector<std::pair<std::wstring, std::wstring>> names(gameNames.begin(), gameNames.end());
+        text += core::FormatIni(L"names", names);
+    }
+    if (text == savedSettings_) return;
+    std::wstring temp = iniPath + L".new";
+    bool saved = WriteTextFile(temp, text) &&
+                 MoveFileExW(temp.c_str(), iniPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!saved) {   // e.g. a folder that does not allow the move: write the file in place
+        DeleteFileW(temp.c_str());
+        saved = WriteTextFile(iniPath, text);
+    }
+    if (saved) savedSettings_ = text;
+    else Log(L"settings: could not write %ls (error %lu)", iniPath.c_str(), GetLastError());
 }
 
 void Config::LoadApps() {
@@ -140,11 +159,25 @@ bool AutostartEnabled() {
     return enabled;
 }
 
+static std::wstring AutostartCommand() { return L"\"" + ExePath() + L"\""; }
+
+void RefreshAutostart() {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
+    wchar_t value[1024] = L"";
+    DWORD size = sizeof(value) - sizeof(wchar_t), type = 0;
+    LONG status = RegQueryValueExW(key, kRunValue, nullptr, &type, (BYTE*)value, &size);
+    RegCloseKey(key);
+    if (status != ERROR_SUCCESS || Lower(value) == Lower(AutostartCommand())) return;
+    Log(L"start with Windows pointed at %ls; now at this exe", value);
+    SetAutostart(true);
+}
+
 void SetAutostart(bool enabled) {
     HKEY key;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_WRITE, &key) != ERROR_SUCCESS) return;
     if (enabled) {
-        std::wstring command = L"\"" + ExePath() + L"\"";
+        std::wstring command = AutostartCommand();
         RegSetValueExW(key, kRunValue, 0, REG_SZ, (const BYTE*)command.c_str(), (DWORD)((command.size() + 1) * sizeof(wchar_t)));
     } else {
         RegDeleteValueW(key, kRunValue);
@@ -157,5 +190,5 @@ void Config::SaveGameName(const std::wstring& folder, const std::wstring& name) 
     if (key.empty()) return;
     if (value.empty()) gameNames.erase(key);
     else gameNames[key] = value;
-    WritePrivateProfileStringW(L"names", key.c_str(), value.empty() ? nullptr : value.c_str(), iniPath.c_str());
+    SaveSettings();
 }

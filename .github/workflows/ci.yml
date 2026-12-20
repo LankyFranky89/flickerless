@@ -1,0 +1,61 @@
+name: CI
+# Based on VRR De-Flickerer's CI (Apache-2.0), changed for Flickerless: also builds and tests the Linux version.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-build:
+    name: Windows exe (MinGW cross-build, Wine end-to-end)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install MinGW-w64, Wine and Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ g++-mingw-w64-x86-64 wine64 xvfb xdotool imagemagick
+
+      # unit tests, driver header check, build, end-to-end under Wine
+      - name: Run all tests
+        run: bash tests/run.sh
+
+      - name: Upload the exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flickerless-${{ github.sha }}
+          path: Flickerless.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux version (Qt 6)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Qt 6 and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ cmake qt6-base-dev xvfb dbus
+
+      - name: Build
+        run: |
+          cmake -S linux -B linux/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build linux/build -j"$(nproc)"
+
+      - name: Tests
+        run: |
+          linux/build/linux_test
+          bash linux/tests/e2e.sh

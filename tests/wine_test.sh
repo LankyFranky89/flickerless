@@ -33,7 +33,9 @@ APPDATA=$WORK/prefix/drive_c/users/tester/AppData/Roaming/Flickerless
 VT=$WORK/prefix/drive_c/vrrtest
 BIN=$WORK/prefix/drive_c/bin
 mkdir -p "$VT" "$BIN" "$APPDATA"
-cp Flickerless.exe "$BIN/"
+# the test build: the same app, plus the FLICKERLESS_TEST_* switches the tests drive it with
+DEFINES=-DFLICKERLESS_TEST OUT="$WORK/build" EXE="$WORK/Flickerless.exe" sh build.sh >/dev/null
+cp "$WORK/Flickerless.exe" "$BIN/"
 for name in flickertest othertest tool; do cp "$T/test_window.exe" "$BIN/$name.exe"; done
 LOG=$APPDATA/log.txt
 
@@ -53,7 +55,7 @@ wait_for_more() {   # wait_for_more "text" <count before>: until the log has mor
 # The log outlives restarts within a scenario, so starting and stopping wait for a new line.
 tray_with() {   # tray_with [VARIABLE=value ...]: starts the tray app and waits until it is up
     local before; before=$(lines "started:")
-    (cd "$BIN" && run "$@" "$WINE" "C:\\bin\\Flickerless.exe" &)
+    (cd "$BIN" && run FLICKERLESS_TEST_NVAPI_IDLE_MS=0 "$@" "$WINE" "C:\\bin\\Flickerless.exe" &)
     wait_for_more "started:" "$before"; sleep 1
 }
 start_tray() { tray_with; }
@@ -70,6 +72,10 @@ reset() { rm -f "$VT"/* "$LOG" "$APPDATA/apps.txt" "$APPDATA/settings.ini"; rm -
 floor() { cat "$VT/nvfloor.txt" 2>/dev/null || echo 0; }   # the maximum frame interval the mock driver holds, us (0 = never set)
 writes() { local n; n=$(grep -cF -- "interval=16750 us" "$VT/nvapi.log" 2>/dev/null); echo "${n:-0}"; }   # how often the 60 Hz floor was written
 unloaded() { [ "$(grep -c Initialize "$VT/nvapi.log")" = "$(grep -c Unload "$VT/nvapi.log")" ]; }
+loaded() { ! unloaded; }
+displaychange() { (cd "$BIN" && wine "C:\\bin\\tool.exe" displaychange); }   # as Windows announces a mode change
+resume() { (cd "$BIN" && wine "C:\\bin\\tool.exe" resume); }                 # as Windows announces waking from sleep
+floor_near() { local f; f=$(floor); [ "$f" -ge "$1" ] && [ "$f" -le "$2" ]; }    # floor_near <low> <high> (us)
 hotkey() { (cd "$BIN" && wine "C:\\bin\\tool.exe" hotkey); }
 
 if scenario 1; then
@@ -360,7 +366,7 @@ stop_tray
 fi
 
 if scenario 12; then
-echo "== 12. NVIDIA: the frame doubling driver setting (\"Fix flicker in games near 60 fps\")"
+echo "== 12. NVIDIA: the frame doubling driver setting (\"Reduce flicker in games near 60 fps\")"
 # Wine's emulated display adapter has vendor id 0000; the app is told to take it for NVIDIA's.
 CLASSKEY='HKLM\System\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
 value() { wine reg query "$CLASSKEY" /v vrrFrameSplitBehavior 2>/dev/null | tr -d '\r' | awk '/vrrFrameSplitBehavior/ {print $3}'; }
@@ -397,10 +403,10 @@ stop_tray
 echo "-- a driver update removed the value"
 wine reg delete "$CLASSKEY" /v vrrFrameSplitBehavior /f >/dev/null 2>&1
 tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=no
-check "noticed, and offered to set it again" count "$LOG" "that reset \"Fix flicker in games near 60 fps\"" 1
+check "noticed, and offered to set it again" count "$LOG" "that reset \"Reduce flicker in games near 60 fps\"" 1
 stop_tray
 tray_with FLICKERLESS_TEST_VENDOR=0000 FLICKERLESS_TEST_ANSWER=no
-check "but only once for that driver version" count "$LOG" "that reset \"Fix flicker in games near 60 fps\"" 1
+check "but only once for that driver version" count "$LOG" "that reset \"Reduce flicker in games near 60 fps\"" 1
 stop_tray
 
 echo "-- undo puts back what was there before"
@@ -536,7 +542,7 @@ cp "$BIN/Flickerless.exe" "$REL/before.exe"
 tray_with FLICKERLESS_TEST_RELEASE='C:\release\latest.json' FLICKERLESS_TEST_DOWNLOAD='C:\release\new.exe'
 n=$(lines "update: latest release")
 wait_for_more "update: latest release" "$n"; wait_for_more "update: latest release" "$n"   # the first look is 20 s after start
-check "the check found the newer release" has "$LOG" "update: latest release v9.9.0, this is 1.1.0: newer"
+check "the check found the newer release" has "$LOG" "update: latest release v9.9.0, this is 1.2.0: newer"
 check "one notification says so" [ "$(lines "notify: Flickerless 9.9.0 is available")" = 1 ]
 (cd "$BIN" && wine "C:\\bin\\tool.exe" command 110); sleep 3   # "Update to v9.9.0" in the tray menu
 check "a download that does not match the checksum is refused" has "$LOG" "does not match GitHub's checksum"
@@ -618,6 +624,124 @@ focus flickertest.exe 3; sleep 2.5
 check "without one, a folder like _forever_ is named after the folder it is in" has "$LOG" "notify: Fix on for MyGames (forever):"
 stop_tray
 fi
+
+# ---- from upstream 1.2.0 (their scenarios 14 to 18)
+if scenario 19; then
+echo "== 19. NVIDIA: the driver library stays loaded for a while after use, not loaded anew for every visit"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist flickertest.exe
+tray_with FLICKERLESS_TEST_NVAPI_IDLE_MS=6000
+focus flickertest.exe 2; sleep 3
+check "the floor came off" [ "$(floor)" = "20833" ]
+check "but the driver library is still loaded" loaded
+focus flickertest.exe 2; sleep 3
+check "the next visit did not load and start the driver again" count "$VT/nvapi.log" "Initialize" 1
+sleep 14
+check "unloaded once nothing used it for a while" unloaded
+stop_tray
+fi
+
+if scenario 20; then
+echo "== 20. NVIDIA: what a display is owed is given back when the displays change or the PC wakes up"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist flickertest.exe
+start_tray
+focus flickertest.exe 3 &
+sleep 2
+check "holding" [ "$(floor)" = "16750" ]
+printf 0 > "$VT/nvsync.txt"   # G-SYNC switched off while the floor is held
+wait; sleep 3
+check "with G-SYNC off the floor cannot come off: the display is still owed" has "$APPDATA/settings.ini" "nvidiaFloorHeld=2147881090"
+printf 1 > "$VT/nvsync.txt"
+displaychange; sleep 2
+check "after the display change it came off" [ "$(floor)" = "20833" ]
+check "and nothing is owed any more" hasnt "$APPDATA/settings.ini" "nvidiaFloorHeld=2147881090"
+focus flickertest.exe 3 &
+sleep 2
+printf 0 > "$VT/nvsync.txt"
+wait; sleep 3
+check "owed again" has "$APPDATA/settings.ini" "nvidiaFloorHeld=2147881090"
+printf 1 > "$VT/nvsync.txt"
+resume; sleep 2
+check "waking from sleep is noticed" has "$LOG" "resumed from sleep"
+check "and the floor came off then" [ "$(floor)" = "20833" ]
+echo "-- G-SYNC switched on while a listed program has focus"
+printf 0 > "$VT/nvsync.txt"
+focus flickertest.exe 8 &
+sleep 2
+check "G-SYNC off: nothing held" [ "$(floor)" = "20833" ]
+printf 1 > "$VT/nvsync.txt"
+displaychange; sleep 2
+check "G-SYNC on: the floor goes on without a focus change" [ "$(floor)" = "16750" ]
+wait
+stop_tray
+check "and comes off at exit" [ "$(floor)" = "20833" ]
+fi
+
+if scenario 21; then
+echo "== 21. NVIDIA: a driver that does not answer at first (at logon, or while it restarts)"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist flickertest.exe
+printf x > "$VT/nvinitfail.txt"
+start_tray
+check "the driver did not start" has "$LOG" "NvAPI_Initialize returned -1"
+check "so there is no fix for now" has "$LOG" "nvidia 0 ("
+rm -f "$VT/nvinitfail.txt"
+sleep 19   # asked again 10 seconds after the start, on the next 5 second tick
+check "it was asked again later and answers" has "$LOG" "nvidia: the driver answers again"
+focus flickertest.exe 3
+check "and the floor works" has "$VT/nvapi.log" "interval=16750 us"
+stop_tray
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist flickertest.exe
+printf x > "$VT/nvinitfail.txt"
+start_tray
+rm -f "$VT/nvinitfail.txt"
+displaychange; sleep 2
+check "a display change (as when the driver restarts) asks at once" has "$LOG" "nvidia: the driver answers"
+stop_tray
+fi
+
+if scenario 22; then
+echo "== 22. NVIDIA: a display that keeps refusing the floor is not asked forever"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist flickertest.exe
+start_tray
+focus flickertest.exe 40 &
+sleep 2
+check "holding" [ "$(floor)" = "16750" ]
+printf x > "$VT/nvrefuse.txt"; rm -f "$VT/nvfloor.txt"   # the driver dropped the floor and refuses it now
+sleep 25
+check "it tried to put the floor back" has "$LOG" "the driver dropped the floor"
+check "and gave up after three tries" has "$LOG" "did not take the floor back 3 times in a row"
+n=$(lines "the driver dropped the floor")
+sleep 8
+check "it does not keep trying" [ "$(lines "the driver dropped the floor")" = "$n" ]
+rm -f "$VT/nvrefuse.txt"
+wait; sleep 3
+check "the display is still given its own range back" [ "$(floor)" = "20833" ]
+stop_tray
+fi
+
+if scenario 23; then
+echo "== 23. NVIDIA: a noted range the display no longer has (changed with CRU, or another monitor)"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+printf 16750 > "$VT/nvfloor.txt"
+settings $'nvidiaFloorHeld=2147881090\r\nnvidiaOwnInterval=2147881090:33334'; applist flickertest.exe
+start_tray
+check "the noted interval was refused" has "$LOG" "no longer accepts its noted 33334 us"
+check "the longest one the driver accepts was found" grep -qE "it accepts at most 208(2[3-9]|3[0-5]) us" "$LOG"
+check "and the floor came off" floor_near 20823 20835
+check "nothing owed any more" hasnt "$APPDATA/settings.ini" "nvidiaFloorHeld=2147881090"
+stop_tray
+echo "-- a display seen without a floor of ours replaces a stale note"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings "nvidiaOwnInterval=2147881090:33334"; applist flickertest.exe
+start_tray
+check "the note now has what the display reports" has "$APPDATA/settings.ini" "nvidiaOwnInterval=2147881090:20833"
+stop_tray
+fi
+
 
 kill_wine
 echo

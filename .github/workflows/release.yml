@@ -1,0 +1,78 @@
+name: Release
+# Based on VRR De-Flickerer's release workflow (Apache-2.0), changed for Flickerless.
+#
+# For a version tag (v1.2.0 and so on): runs every test, builds Flickerless.exe, the zip and
+# the Linux AppImage, and attaches them to that tag's GitHub release, creating the release
+# (with the notes from CHANGELOG.md) if it does not exist yet. Flickerless's updater looks
+# at the latest release and checks the exe against the SHA-256 digest GitHub gives it.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check that the tag matches the app's version
+        id: version
+        run: |
+          version=$(sed -n 's/.*kVersion = L"\([^"]*\)".*/\1/p' src/update_core.h)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match src/update_core.h ($version). Update the version and CHANGELOG.md first."
+            exit 1
+          fi
+          grep -q "\"$version\"" res/app.rc || { echo "::error::res/app.rc does not say $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ g++-mingw-w64-x86-64 wine64 xvfb xdotool imagemagick \
+            cmake qt6-base-dev qt6-wayland patchelf squashfs-tools zip dbus
+
+      - name: Run all Windows tests (and build the exe)
+        run: bash tests/run.sh
+
+      - name: Linux build, tests and AppImage
+        run: |
+          cmake -S linux -B linux/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build linux/build -j"$(nproc)"
+          linux/build/linux_test
+          bash linux/tests/e2e.sh
+          curl -fsSL -o runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          RUNTIME=$PWD/runtime-x86_64 bash linux/make-appimage.sh
+          cp linux/Flickerless-x86_64.AppImage .
+
+      - name: Zip, checksums and release notes
+        run: |
+          zip -j Flickerless.zip Flickerless.exe README.md LICENSE NOTICE
+          sha256sum Flickerless.exe Flickerless.zip Flickerless-x86_64.AppImage > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          # the section of CHANGELOG.md for this version, without its heading
+          awk -v v="${{ steps.version.outputs.version }}" '/^## / { inside = ($0 == "## " v); next } inside' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "::error::CHANGELOG.md has no section for ${{ steps.version.outputs.version }}"; exit 1; fi
+          printf '\n**SHA-256** of `Flickerless.exe`: `%s`\n' "$(sha256sum Flickerless.exe | cut -d' ' -f1)" >> notes.md
+
+      - name: Create the release or add the files to it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          files="Flickerless.exe Flickerless.zip Flickerless-x86_64.AppImage SHA256SUMS.txt"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" $files --title "Flickerless $VERSION" --notes-file notes.md --verify-tag
+          fi

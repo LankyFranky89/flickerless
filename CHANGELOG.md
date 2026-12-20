@@ -1,0 +1,31 @@
+# Changelog
+
+## 1.2.0
+
+From VRR De-Flickerer 1.2.0 (upstream), brought into Flickerless:
+
+- The refresh floor goes only on the monitor the game is on. Other monitors keep their full VRR range.
+- If the NVIDIA driver doesn't answer at logon or while it restarts, Flickerless pauses and asks again (after 10 seconds, then less and less often, up to every 5 minutes). It also asks as soon as the displays change.
+- After a display change or waking from sleep, a display that is still owed its own range gets it back.
+- If a display keeps refusing the floor, Flickerless gives up after three tries in a row instead of retrying forever.
+- An old noted range the display no longer accepts (changed with CRU, or another monitor) is corrected.
+- Less work in the background: the driver library stays loaded for a minute after use and is then unloaded, the timer fires only when something is due, and edits to apps.txt are noticed without polling.
+- settings.ini is written only when something changed, and written safely (to a temporary file first).
+- Store apps and games behind anti-cheat are recognised.
+- Autostart follows the exe if it was moved.
+- The release exe has no test switches; the tests use a separate test build.
+
+Flickerless itself:
+
+- The app now says "Reduce flicker" instead of "Fix flicker".
+- GitHub Actions: every push is built and tested, and a version tag builds and publishes the release. The in-app updater picks that release up.
+
+## 1.1.0
+
+- Games list (Steam, Epic, GOG, EA, Ubisoft, Xbox), Add game / Add program by exe, renaming, game icons.
+- Flicker test, notifications when the fix starts or stops, auto-update from GitHub releases.
+- Linux version for KDE Plasma 6 (AppImage).
+
+## 1.0.0
+
+- First version, forked from VRR De-Flickerer by SnakeTech.

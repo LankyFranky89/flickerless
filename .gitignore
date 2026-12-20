@@ -6,3 +6,9 @@ linux/build/
 linux/build-app/
 linux/AppDir/
 *.AppImage
+build-test/
+linux/app.squashfs
+runtime-x86_64
+*.zip
+SHA256SUMS.txt
+notes.md

@@ -52,7 +52,7 @@ bool App::Start(bool showWindow) {
     tray_->setToolTip("Flickerless");
     auto* menu = new QMenu();
     menu->addAction("Open Flickerless", this, &App::Show);
-    QAction* fix = menu->addAction("Fix flicker for listed programs");
+    QAction* fix = menu->addAction("Reduce flicker for listed programs");
     fix->setCheckable(true);
     connect(menu, &QMenu::aboutToShow, this, [this, fix] { fix->setChecked(settings_.fixOn); });
     connect(fix, &QAction::triggered, this, [this](bool on) { SetFixOn(on); });
