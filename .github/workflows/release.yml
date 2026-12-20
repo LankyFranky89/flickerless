@@ -5,9 +5,13 @@ name: Release
 # the Linux AppImage, and attaches them to that tag's GitHub release, creating the release
 # (with the notes from CHANGELOG.md) if it does not exist yet. Flickerless's updater looks
 # at the latest release and checks the exe against the SHA-256 digest GitHub gives it.
+# Also runs when a release is published on GitHub's website (with a new v* tag): then it
+# adds the files to that release.
 on:
   push:
     tags: ['v*']
+  release:
+    types: [published]
 
 permissions:
   contents: write
