@@ -104,6 +104,7 @@ struct App {
     std::wstring focusedDevice;         // the monitor it is on, e.g. \\.\DISPLAY1
     std::wstring lastProgram;           // last focused program that is neither us nor the shell
     std::wstring lastProgramDevice;     // the monitor it was on
+    std::wstring lastGameDevice;        // the monitor the last listed program was on, for the window's numbers
     bool lastProgramFullscreen = false; // its window covered the whole screen, as a game's does
     std::vector<std::wstring> menuPrograms;   // the programs the open menu's id blocks stand for
 
@@ -402,9 +403,11 @@ const nvidia::DisplayInfo& DisplayOn(const std::wstring& device) {
     return g.bestDisplay;
 }
 
-// The display the window's numbers are worked out for: the one the program the user was just
-// in is on. The floor goes on that program's display only.
-const nvidia::DisplayInfo& PanelDisplay() { return DisplayOn(g.lastProgramDevice); }
+// The display the window's numbers are worked out for: the one the last listed program (a
+// game, mostly) was on, else the best one (G-SYNC on, the highest refresh rate). Not simply
+// the last program's: a browser or chat on a second screen or the TV would show that one.
+// The floor itself goes on the display of the program in front (UpdateState).
+const nvidia::DisplayInfo& PanelDisplay() { return DisplayOn(g.lastGameDevice); }
 
 // Whether the per-program floor choices can be offered: an NVIDIA display to work them out for.
 bool FloorChoices() { return g.nvidiaPresent && PanelDisplay().modeHz != 0; }
@@ -606,6 +609,7 @@ void UpdateState() {
         if (app) g.wantedFloor = app->floor;
         else if (testing && g.testFix) g.wantedFloor = { g.testMode, 0 };
         if (listed) g.wantedDevice = g.focusedDevice;
+        if (app) g.lastGameDevice = g.focusedDevice;
         DriveHold(g.floorHold, listed, NvidiaEngage, NvidiaRelease);
         // focus went straight to a program with another floor or on another monitor, or its
         // floor was changed in the window
@@ -1455,6 +1459,13 @@ std::wstring Status() {
         text += L"  \x00B7  " + std::to_wstring(PanelDisplay().modeHz) + L" Hz display";
         if (PanelDisplay().ownMinHz) text += L", goes down to " + std::to_wstring(PanelDisplay().ownMinHz) + L" Hz by itself";
         if (!PanelDisplay().vrr) text += L"  \x00B7  G-SYNC looks switched off";
+        // the other screens on the NVIDIA card, so it is clear which one the numbers are for
+        std::wstring others;
+        for (const nvidia::DisplayInfo& display : g.displays) {
+            if (display.id == PanelDisplay().id) continue;
+            others += (others.empty() ? L"" : L", ") + std::to_wstring(display.modeHz) + L" Hz" + (display.vrr ? L" (G-SYNC)" : L"");
+        }
+        if (!others.empty()) text += L"  \x00B7  other screens: " + others;
     }
     if (!g.config.nvidiaFloor) text += L"  \x00B7  the fix is switched off";
     return text;
