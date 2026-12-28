@@ -19,6 +19,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <string>
 #include <vector>
@@ -163,6 +164,78 @@ void SetTip(const std::wstring& fullText) {
     lstrcpynW(g.tray.szTip, text.c_str(), ARRAYSIZE(g.tray.szTip));
     g.tray.uFlags = NIF_TIP;
     Shell_NotifyIconW(NIM_MODIFY, &g.tray);
+}
+
+// What the tray icon shows: idle, working for the program in front (a green dot), or a
+// listed program in front that nothing can be done for right now (an orange dot).
+enum class TrayState { Idle, Active, Warning };
+HICON g_trayIcons[3] = {};
+TrayState g_trayState = TrayState::Idle;
+
+// The app's icon with a round dot in its bottom right corner, drawn at the tray's size.
+HICON MakeDotIcon(HICON base, int size, COLORREF color) {
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -size;   // top-down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HBITMAP color32 = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    if (!color32) return nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ old = SelectObject(dc, color32);
+    DrawIconEx(dc, 0, 0, base, size, size, 0, nullptr, DI_NORMAL);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    GdiFlush();
+    uint8_t* px = (uint8_t*)bits;   // BGRA, premultiplied after DrawIconEx
+    double radius = size * 0.23, ring = std::max(1.0, size / 16.0);
+    double cx = size - radius - ring - 0.5, cy = cx;
+    double cr = GetRValue(color), cg = GetGValue(color), cb = GetBValue(color);
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            uint8_t* p = px + (y * size + x) * 4;
+            double a = p[3];
+            double b = p[0], g2 = p[1], r2 = p[2];
+            if (a > 0) { b = b * 255 / a; g2 = g2 * 255 / a; r2 = r2 * 255 / a; }   // straight alpha, as icons want
+            double d = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
+            // a dark ring keeps the dot visible on any taskbar colour, then the coloured dot
+            double ringCover = std::clamp(radius + ring + 0.5 - d, 0.0, 1.0);
+            double dotCover = std::clamp(radius + 0.5 - d, 0.0, 1.0);
+            auto over = [&](double sr, double sg, double sb, double cover) {
+                if (cover <= 0) return;
+                double na = cover * 255 + a * (1 - cover);
+                if (na > 0) {
+                    r2 = (sr * cover * 255 + r2 * a * (1 - cover)) / na;
+                    g2 = (sg * cover * 255 + g2 * a * (1 - cover)) / na;
+                    b = (sb * cover * 255 + b * a * (1 - cover)) / na;
+                }
+                a = na;
+            };
+            over(24, 24, 24, ringCover);
+            over(cr, cg, cb, dotCover);
+            p[0] = (uint8_t)std::lround(b); p[1] = (uint8_t)std::lround(g2); p[2] = (uint8_t)std::lround(r2); p[3] = (uint8_t)std::lround(a);
+        }
+    std::vector<uint8_t> zeros(((size + 15) / 16) * 2 * size, 0);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, zeros.data());
+    ICONINFO icon = { TRUE, 0, 0, mask, color32 };
+    HICON result = CreateIconIndirect(&icon);
+    DeleteObject(mask);
+    DeleteObject(color32);
+    return result;
+}
+
+void SetTrayState(TrayState state) {
+    HICON icon = g_trayIcons[(int)state] ? g_trayIcons[(int)state] : g_trayIcons[0];
+    if (state == g_trayState || !icon) return;
+    g_trayState = state;
+    g.tray.hIcon = icon;
+    g.tray.uFlags = NIF_ICON;
+    Shell_NotifyIconW(NIM_MODIFY, &g.tray);
+    Log(L"tray icon: %ls", state == TrayState::Active ? L"working (green dot)" : state == TrayState::Warning ? L"cannot work now (orange dot)" : L"idle");
 }
 
 void AddTrayIcon() {
@@ -544,7 +617,19 @@ void UpdateState() {
     if (testing && !g.testFix) status = L"flicker test: fix off, VRR follows the frame rate";
     if (g.testWindow) UpdateTestStatus(testing);
     AnnounceFix(g.focusedExe, app && g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty());
-    SetTip(std::wstring(kAppName) + L"\n" + status);
+    // The tray icon and its tooltip: working (with the game's name), or why it cannot.
+    bool working = listed && ((g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty()) ||
+                              (g.amdHold.Engaged() && !g.config.amdOffDisplays.empty()));
+    bool settling = listed && ((NvidiaFixOn() && g.floorHold.Pending()) || (AmdFixOn() && g.amdHold.Pending()));
+    std::wstring tip = status;
+    if (working && app) {
+        std::wstring name = ui::NameFor(g.focusedExe);
+        tip = L"Reducing flicker: " + (name.empty() ? g.focusedExe : name) +
+              (g.floorHold.Engaged() ? L" (" + FloorShortText(g.appliedFloor) + L")" : L"");
+    }
+    if (!(testing && !g.testFix)) SetTrayState(working ? TrayState::Active : listed && !settling ? TrayState::Warning : TrayState::Idle);
+    else SetTrayState(TrayState::Idle);
+    SetTip(std::wstring(kAppName) + L"\n" + tip);
     if (status != g.lastStatus) {   // one log line per change, to see afterwards what was done when
         g.lastStatus = status;
         Log(L"focus: %ls", status.c_str());
@@ -1218,6 +1303,10 @@ bool CreateTrayWindow() {
     g.tray.hIcon = (HICON)LoadImageW(g.instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                      GetSystemMetrics(SM_CYSMICON), 0);
     if (!g.tray.hIcon) g.tray.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    g_trayIcons[0] = g.tray.hIcon;
+    int iconSize = GetSystemMetrics(SM_CXSMICON);
+    g_trayIcons[1] = MakeDotIcon(g.tray.hIcon, iconSize, RGB(46, 204, 64));    // green: working
+    g_trayIcons[2] = MakeDotIcon(g.tray.hIcon, iconSize, RGB(255, 149, 0));    // orange: cannot work now
     lstrcpynW(g.tray.szTip, kAppName, ARRAYSIZE(g.tray.szTip));
     g.taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     AddTrayIcon();

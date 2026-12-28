@@ -112,6 +112,7 @@ sleep 2.5
 check "the floor went on: one 60 Hz frame (plus 0.5 %) at most between refreshes" has "$VT/nvapi.log" "SetAdaptiveSyncData(80061082, off=0, interval=16750 us, revision 2)"
 check "owed display recorded on disk while held" has "$APPDATA/settings.ini" "nvidiaFloorHeld=2147881090"
 check "the log says what is being done for the program" has "$LOG" "focus: flickertest.exe: refresh rate held steady"
+check "the tray icon shows a green dot while it works" has "$LOG" "tray icon: working (green dot)"
 check "the log has what the driver read back" has "$LOG" "the driver reads 16750 us (before: 20833 us)"
 sleep 2.5
 check "a held floor is not written again and again" [ "$(writes)" = 1 ]
@@ -121,6 +122,7 @@ check "the floor came off after the program lost focus: the display's own interv
 check "and the driver confirms it" has "$LOG" "(back to its own 20833 us between refreshes): done, code 0; the driver reads 20833 us"
 check "nothing owed any more" hasnt "$APPDATA/settings.ini" "nvidiaFloorHeld=2147881090"
 check "driver library released again after the hold" unloaded
+check "and the tray icon is back to normal" has "$LOG" "tray icon: idle"
 before=$(writes)
 focus flickertest.exe 600ms; sleep 0.5
 check "a 0.6 s visit is caught through the focus event, not the slow timer" [ "$(writes)" -gt "$before" ]
@@ -194,6 +196,7 @@ printf 0 > "$VT/nvsync.txt"
 start_tray
 focus flickertest.exe 3
 check "G-SYNC off on the display: no floor" has "$LOG" "not in G-SYNC mode, nothing to hold"
+check "and the tray icon shows an orange dot" has "$LOG" "tray icon: cannot work now (orange dot)"
 check "and the display was not touched" hasnt "$VT/nvapi.log" "SetAdaptiveSyncData"
 check "the status says why" has "$LOG" "focus: flickertest.exe: listed, but no display is in VRR mode"
 stop_tray
