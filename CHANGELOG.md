@@ -17,6 +17,7 @@ From VRR De-Flickerer 1.2.0 (upstream), brought into Flickerless:
 
 Flickerless itself:
 
+- In-game overlay (Settings, off by default): the screen's live refresh rate in the top left corner while a listed game is in front, read from Windows' own vsync events. It needs to be in the Performance Log Users group once (Settings has the command). Click-through, never takes focus, injects nothing into the game; windowed and borderless full screen only.
 - New Monitors tab: your G-SYNC screens (screens without G-SYNC, such as a TV, are left out), with their refresh rate, what Flickerless is doing on each right now, and a switch to turn flicker reduction off for a screen.
 - The tray icon shows a green dot while it reduces flicker for the game in front, and an orange dot when a listed game is in front but nothing can be done right now (G-SYNC off, the fix switched off, the driver not answering). Hovering shows the game's name and the setting.
 - The app now says "Reduce flicker" instead of "Fix flicker".

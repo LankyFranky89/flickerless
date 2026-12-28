@@ -47,6 +47,7 @@ void Config::LoadSettings() {
     welcomed = number(L"welcomed", 0) != 0;
     experimental = number(L"experimental", 0) != 0;
     notifyFix = number(L"notifyFix", 1) != 0;
+    overlay = number(L"overlay", 0) != 0;
     autoUpdate = number(L"autoUpdate", 1) != 0;
     updateAnnounced = text(L"updateAnnounced");
     gameNames.clear();
@@ -104,6 +105,7 @@ void Config::SaveSettings() const {
         { L"lfcNoticed", lfcNoticed },
         { L"welcomed", welcomed ? L"1" : L"0" },
         { L"notifyFix", notifyFix ? L"1" : L"0" },
+        { L"overlay", overlay ? L"1" : L"0" },
         { L"autoUpdate", autoUpdate ? L"1" : L"0" },
         { L"updateAnnounced", updateAnnounced },
         { L"gameExes", exes },

@@ -29,6 +29,8 @@
 #include "core.h"
 #include "flicker_test.h"
 #include "gpu.h"
+#include "overlay.h"
+#include "vsync.h"
 #include "lfc.h"
 #include "nvidia.h"
 #include "ui.h"
@@ -51,6 +53,8 @@ const int kHotkeyId = 1;
 // (from VRR De-Flickerer 1.2.0):
 const UINT_PTR kSafetyTimerId = 1;          // slow and coalescable: anything an event missed, a held floor
 const UINT kSafetyTimerMs = 5000;           // still in place, retrying a driver that stopped answering
+const UINT_PTR kOverlayTimerId = 4;         // while the overlay shows: its live refresh rate, 4 times a second
+const UINT kOverlayEveryMs = 250;
 const UINT_PTR kUpdateTimerId = 3;          // looks for a new version: soon after start, then once a day
 const UINT kUpdateFirstMs = 20 * 1000, kUpdateEveryMs = 24 * 60 * 60 * 1000;
 const UINT_PTR kFollowUpTimerId = 2;        // one-shot, set for the next moment something is due
@@ -104,6 +108,7 @@ struct App {
     std::wstring focusedDevice;         // the monitor it is on, e.g. \\.\DISPLAY1
     std::wstring lastProgram;           // last focused program that is neither us nor the shell
     std::wstring lastProgramDevice;     // the monitor it was on
+    vsync::State lastVsyncState = vsync::State::Off;   // how the last try to read the live refresh rate went
     std::wstring lastGameDevice;        // the monitor the last listed program was on, for the window's numbers
     bool lastProgramFullscreen = false; // its window covered the whole screen, as a game's does
     std::vector<std::wstring> menuPrograms;   // the programs the open menu's id blocks stand for
@@ -403,6 +408,45 @@ const nvidia::DisplayInfo& DisplayOn(const std::wstring& device) {
     return g.bestDisplay;
 }
 
+// The overlay: shown while a listed game (or the flicker test) is in front and the overlay is
+// switched on, with that screen's live refresh rate. The vsync events are only read while it
+// shows.
+void UpdateOverlay(bool show) {
+    show = show && g.config.overlay && !g.focusedDevice.empty();
+    if (!show) {
+        if (overlay::Visible()) {
+            overlay::Hide();
+            KillTimer(g.window, kOverlayTimerId);
+        }
+        if (vsync::Current() == vsync::State::Running) vsync::Stop();
+        return;
+    }
+    if (vsync::Current() == vsync::State::Off) {
+        vsync::Start();
+        g.lastVsyncState = vsync::Current();
+        if (g.lastVsyncState != vsync::State::Running) ui::Refresh();   // Settings says why
+    }
+    std::wstring text, note;
+    switch (vsync::Current()) {
+    case vsync::State::Running: {
+        uint32_t target = 0;
+        text = vsync::TargetIdFor(g.focusedDevice, &target) ? core::HzText(vsync::Hz(target)) : core::HzText(0);
+        break;
+    }
+    case vsync::State::NoPermission:
+        text = L"-- Hz";
+        note = L"no permission: see Flickerless settings";
+        break;
+    default:
+        text = L"-- Hz";
+        note = L"refresh rate unavailable";
+        break;
+    }
+    bool was = overlay::Visible();
+    overlay::Show(g.focusedDevice, text, note);
+    if (!was) SetTimer(g.window, kOverlayTimerId, kOverlayEveryMs, nullptr);
+}
+
 // Whether the user switched flicker reduction off for the screen with that Windows name.
 bool ScreenOff(const std::wstring& device) {
     if (device.empty() || g.config.screensOff.empty()) return false;
@@ -620,6 +664,7 @@ std::wstring StatusText(const std::wstring& exe, bool listed) {
 }
 
 void UpdateTestStatus(bool testing);
+void UpdateOverlay(bool show);
 void AnnounceFix(const std::wstring& exe, bool held);
 
 // The next moment something is due without a focus change: an engage or release delay
@@ -672,6 +717,7 @@ void UpdateState() {
     if (!(testing && !g.testFix)) SetTrayState(working ? TrayState::Active : listed && !settling ? TrayState::Warning : TrayState::Idle);
     else SetTrayState(TrayState::Idle);
     SetTip(std::wstring(kAppName) + L"\n" + tip);
+    UpdateOverlay((app != nullptr || testing) && !screenOff);
     if (status != g.lastStatus) {   // one log line per change, to see afterwards what was done when
         g.lastStatus = status;
         Log(L"focus: %ls", status.c_str());
@@ -921,6 +967,10 @@ void RetryDrivers() {
 // anything no event announced, checks a held floor, and asks a driver that stopped
 // answering again.
 void OnTimer(UINT_PTR id) {
+    if (id == kOverlayTimerId) {
+        UpdateOverlay(overlay::Visible());
+        return;
+    }
     if (id == kUpdateTimerId) {
         SetTimer(g.window, kUpdateTimerId, kUpdateEveryMs, nullptr);   // from now on once a day
         if (g.config.autoUpdate) CheckForUpdate();
@@ -1320,6 +1370,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         ui::Close();
         ReleaseEverything();
         nvidia::Shutdown();
+        overlay::Shutdown();
+        vsync::Stop();
         Shell_NotifyIconW(NIM_DELETE, &g.tray);
         PostQuitMessage(0);
         return 0;
@@ -1659,6 +1711,30 @@ void SetAutoUpdate(bool on) {
     Log(L"looking for updates once a day: %ls", on ? L"on" : L"off");
 }
 
+bool OverlayOn() { return g.config.overlay; }
+void SetOverlay(bool on) {
+    g.config.overlay = on;
+    g.config.SaveSettings();
+    Log(L"overlay: switched %ls", on ? L"on" : L"off");
+    // A quick try now, so Settings says at once whether Windows lets the rate be read. The
+    // events are then only read while the overlay shows.
+    if (on && vsync::Current() == vsync::State::Off) {
+        vsync::Start();
+        g.lastVsyncState = vsync::Current();
+        vsync::Stop();
+    }
+    UpdateState();
+    ui::Refresh();
+}
+std::wstring OverlayNote() {
+    if (!g.config.overlay) return L"";
+    if (g.lastVsyncState == vsync::State::NoPermission)
+        return L"Windows does not let Flickerless read the refresh rate yet, so the overlay says \"no permission\". To allow it, "
+               L"run this once in PowerShell as administrator, then sign out and in again: "
+               L"Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME";
+    if (g.lastVsyncState == vsync::State::Failed) return L"The live refresh rate could not be read on this PC; see the log.";
+    return L"";
+}
 bool NotifyOn() { return g.config.notifyFix; }
 void SetNotify(bool on) {
     g.config.notifyFix = on;

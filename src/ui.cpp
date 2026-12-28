@@ -47,8 +47,8 @@ enum Kind {
     HitRow,          // a: game index: the rest of a game's row (right-click: its menu)
     HitName,         // a: game index: its name (double-click: rename)
 };
-enum Button { BtnRescan, BtnAddGame, BtnAddProgram, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest, BtnCheckUpdate, BtnInstallUpdate };
-enum Setting { SettingFix, SettingAutostart, SettingNotify, SettingAutoUpdate };
+enum Button { BtnRescan, BtnAddGame, BtnAddProgram, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest, BtnCheckUpdate, BtnInstallUpdate, BtnCopyCommand };
+enum Setting { SettingFix, SettingAutostart, SettingNotify, SettingAutoUpdate, SettingOverlay };
 
 struct Hit {
     RECT r;
@@ -747,7 +747,7 @@ void DrawMonitors(Painter& p, const RECT& client, int top) {
     for (size_t i = 0; i < screens.size(); i++) {
         const host::Screen& screen = screens[i];
         std::wstring text = screen.details + (screen.on ? L"" : L". Switched off: games on this screen are left as they are.");
-        if (screen.on && !screen.now.empty()) text += L"\n" + screen.now;
+        if (screen.on && !screen.now.empty()) text += L". " + screen.now + L".";
         RECT card = SettingCard(p, y, left, right, screen.name, text, S(110));
         DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, screen.on, true, HitToggle, (int)i, 2);
     }
@@ -756,6 +756,20 @@ void DrawMonitors(Painter& p, const RECT& client, int top) {
     p.g.ResetClip();
     SelectClipRgn(p.dc, nullptr);
     DeleteObject(clip);
+}
+
+// Puts text on the clipboard.
+void CopyText(const std::wstring& text) {
+    if (!OpenClipboard(s.window)) return;
+    EmptyClipboard();
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (memory) {
+        memcpy(GlobalLock(memory), text.c_str(), bytes);
+        GlobalUnlock(memory);
+        if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+    }
+    CloseClipboard();
 }
 
 void DrawSettings(Painter& p, const RECT& client, int top) {
@@ -777,6 +791,19 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
     card = SettingCard(p, y, left, right, L"Notifications",
                        L"A short notification when the fix starts or stops for a game or program.", S(110));
     DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, host::NotifyOn(), true, HitToggle, SettingNotify, 1);
+
+    std::wstring overlayNote = host::OverlayNote();
+    card = SettingCard(p, y, left, right, L"In-game overlay",
+                       L"Shows the screen's live refresh rate in the top left corner while a game that is switched on is in "
+                       L"front. Works in windowed and borderless full screen mode, not in exclusive full screen." +
+                           (overlayNote.empty() ? L"" : L" " + overlayNote),
+                       S(overlayNote.find(L"PowerShell") != std::wstring::npos ? 270 : 110));
+    {
+        int cy = (card.top + card.bottom) / 2;
+        int edge = DrawToggle(p, card.right - S(16), cy, host::OverlayOn(), true, HitToggle, SettingOverlay, 1);
+        if (overlayNote.find(L"PowerShell") != std::wstring::npos)
+            DrawButton(p, edge - S(16), cy, L"Copy command", nullptr, false, HitButton, BtnCopyCommand);
+    }
 
     card = SettingCard(p, y, left, right, L"Flicker test",
                        L"A full-screen test that draws at an uneven frame rate over a grey screen, the way games flicker. "
@@ -1077,6 +1104,7 @@ void OnClick(const Hit& hit) {
             if (hit.a == SettingAutostart) SetAutostart(!AutostartEnabled());
             if (hit.a == SettingNotify) host::SetNotify(!host::NotifyOn());
             if (hit.a == SettingAutoUpdate) host::SetAutoUpdate(!host::Updates().automatic);
+            if (hit.a == SettingOverlay) host::SetOverlay(!host::OverlayOn());
         } else if (hit.b == 2) {
             std::vector<host::Screen> screens = host::Screens();
             if (hit.a < (int)screens.size()) host::SetScreenOn(screens[hit.a].id, !screens[hit.a].on);
@@ -1118,6 +1146,7 @@ void OnClick(const Hit& hit) {
         case BtnAddProgram: AddProgram(); break;
         case BtnEditList: host::EditList(); break;
         case BtnOpenLog: host::OpenLog(); break;
+        case BtnCopyCommand: CopyText(L"Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME"); break;
         case BtnOpenFolder: host::OpenConfigFolder(); break;
         case BtnFlickerTest: host::StartFlickerTest(); break;
         case BtnCheckUpdate: host::CheckUpdates(); break;

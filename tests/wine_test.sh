@@ -764,6 +764,33 @@ check "with the screen on again the floor goes on" has "$VT/nvapi.log" "SetAdapt
 stop_tray
 fi
 
+if scenario 25; then
+echo "== 25. In-game overlay: the live refresh rate over a listed game"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings "overlay=1"; applist flickertest.exe
+tray_with FLICKERLESS_TEST_VSYNC=187
+focus flickertest.exe 3
+check "the overlay showed on the game's screen with the live rate" has "$LOG" "overlay: shown on \\\\.\\DISPLAY1: 187 Hz"
+check "the vsync events were read while it showed" has "$LOG" "overlay: reading vsync events (test: 187 Hz)"
+sleep 1.5
+check "and it was hidden when the game lost focus" has "$LOG" "overlay: hidden"
+stop_tray
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings "overlay=1"; applist flickertest.exe
+tray_with FLICKERLESS_TEST_VSYNC=denied
+focus flickertest.exe 3
+check "without permission it says so in the overlay" has "$LOG" "overlay: shown on \\\\.\\DISPLAY1: -- Hz"
+check "and the log says why" has "$LOG" "not an administrator or Performance Log User"
+stop_tray
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist flickertest.exe
+start_tray
+focus flickertest.exe 3
+check "with the overlay switched off (the default) nothing shows" hasnt "$LOG" "overlay: shown"
+check "and no vsync events are read" hasnt "$LOG" "reading vsync events"
+stop_tray
+fi
+
 kill_wine
 echo
 if [ $FAILED -eq 0 ]; then echo "all end-to-end checks passed"; else echo "$FAILED check(s) FAILED (work dir kept: $WORK)"; exit 1; fi

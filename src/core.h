@@ -470,4 +470,26 @@ inline bool FrameSplitUndo(const std::wstring& before, uint32_t* value) {
     return true;
 }
 
+// Refreshes per second from refresh times (in ticks of `frequency` per second, oldest first):
+// the refreshes in the last `window` ticks before `now`, (count - 1) over the time from the
+// first of them to the last. 0 with fewer than two, or when the last is older than `window`
+// (the screen stopped reporting, e.g. switched off).
+inline double RefreshHz(const int64_t* times, size_t count, int64_t now, int64_t frequency, int64_t window) {
+    if (!count || frequency <= 0 || window <= 0) return 0;
+    if (now - times[count - 1] > window) return 0;
+    size_t first = count;
+    while (first > 0 && now - times[first - 1] <= window) first--;
+    size_t inside = count - first;
+    if (inside < 2) return 0;
+    int64_t span = times[count - 1] - times[first];
+    if (span <= 0) return 0;
+    return (double)(inside - 1) * (double)frequency / (double)span;
+}
+
+// The overlay's text for a rate: "187 Hz", or "-- Hz" when there is none.
+inline std::wstring HzText(double hz) {
+    if (hz < 1) return L"-- Hz";
+    return std::to_wstring((long)(hz + 0.5)) + L" Hz";
+}
+
 }  // namespace core

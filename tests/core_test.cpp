@@ -269,6 +269,25 @@ int main() {
         CHECK(!FrameSplitUndo(L"zz", &v));
     }
 
+    {   // the overlay's live refresh rate from vsync times (ticks of 1 MHz here)
+        const int64_t f = 1000000, window = 500000;
+        std::vector<int64_t> t;
+        for (int i = 0; i < 200; i++) t.push_back(i * 4167);   // 240 Hz
+        double hz = RefreshHz(t.data(), t.size(), t.back(), f, window);
+        CHECK(hz > 239.5 && hz < 240.5);
+        CHECK(HzText(hz) == L"240 Hz");
+        // G-SYNC following a game at 90 fps after the 240 Hz part: only the last half second counts
+        int64_t at = t.back();
+        for (int i = 1; i <= 90; i++) t.push_back(at + i * 11111);
+        hz = RefreshHz(t.data(), t.size(), t.back(), f, window);
+        CHECK(hz > 89.5 && hz < 90.5);
+        CHECK(HzText(hz) == L"90 Hz");
+        CHECK(RefreshHz(t.data(), t.size(), t.back() + window + 1, f, window) == 0);   // nothing for a while: no rate
+        CHECK(RefreshHz(t.data(), 1, t[0], f, window) == 0);                          // one refresh says nothing
+        CHECK(RefreshHz(nullptr, 0, 0, f, window) == 0);
+        CHECK(HzText(0) == L"-- Hz" && HzText(0.4) == L"-- Hz" && HzText(59.6) == L"60 Hz");
+    }
+
     printf(g_failed ? "%d check(s) FAILED\n" : "core tests passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

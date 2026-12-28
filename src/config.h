@@ -30,6 +30,7 @@ struct Config {
     bool welcomed = false;               // first-run note was shown
     bool autoUpdate = true;              // look for a new version on GitHub once a day
     std::wstring updateAnnounced;        // the newest version a notification was shown for
+    bool overlay = false;                // the in-game overlay with the live refresh rate
     bool notifyFix = true;               // a notification when the fix starts or stops for a program
     bool experimental = false;           // "experimental=1": show the fixes not yet tested on real hardware
                                          // (AMD FreeSync switch, NVIDIA frame doubling setting). Off by default.

@@ -59,6 +59,9 @@ void CheckUpdates();
 void InstallUpdate();
 void SetAutoUpdate(bool on);
 
+bool OverlayOn();
+void SetOverlay(bool on);
+std::wstring OverlayNote();               // why the live rate cannot be read, "" if it can (or the overlay is off)
 bool NotifyOn();
 void SetNotify(bool on);
 void OpenLog();
