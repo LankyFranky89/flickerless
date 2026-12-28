@@ -746,6 +746,24 @@ stop_tray
 fi
 
 
+if scenario 24; then
+echo "== 24. Monitors: a screen switched off gets no floor"
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings "screensOff=2147881090"; applist flickertest.exe
+start_tray
+focus flickertest.exe 3
+check "a listed program on a screen switched off: the log says why" has "$LOG" "flickertest.exe: listed, but its screen is switched off in Monitors"
+check "and the display was not touched" hasnt "$VT/nvapi.log" "SetAdaptiveSyncData"
+check "the tray icon stays plain (it was switched off on purpose)" hasnt "$LOG" "orange dot"
+stop_tray
+check "the setting is kept" has "$APPDATA/settings.ini" "screensOff=2147881090"
+settings ""; applist flickertest.exe
+start_tray
+focus flickertest.exe 3
+check "with the screen on again the floor goes on" has "$VT/nvapi.log" "SetAdaptiveSyncData(80061082, off=0, interval=16750 us, revision 2)"
+stop_tray
+fi
+
 kill_wine
 echo
 if [ $FAILED -eq 0 ]; then echo "all end-to-end checks passed"; else echo "$FAILED check(s) FAILED (work dir kept: $WORK)"; exit 1; fi

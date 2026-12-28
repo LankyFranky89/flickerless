@@ -36,6 +36,7 @@ void Config::LoadSettings() {
     };
     nvidiaFloor = number(L"nvidiaFloor", 1) != 0;
     nvidiaFloorDisplays = core::ParseIds(text(L"nvidiaFloorHeld"));
+    screensOff = core::ParseIds(text(L"screensOff"));
     nvidiaOwnIntervals = core::ParsePairs(text(L"nvidiaOwnInterval"));
     amdFix = number(L"amd", 0) != 0;
     amdOffDisplays = core::ParseIds(text(L"amdOff"));
@@ -93,6 +94,7 @@ void Config::SaveSettings() const {
     std::vector<std::pair<std::wstring, std::wstring>> entries = {
         { L"nvidiaFloor", nvidiaFloor ? L"1" : L"0" },
         { L"nvidiaFloorHeld", core::FormatIds(nvidiaFloorDisplays) },
+        { L"screensOff", core::FormatIds(screensOff) },
         { L"nvidiaOwnInterval", core::FormatPairs(nvidiaOwnIntervals) },
         { L"amd", amdFix ? L"1" : L"0" },
         { L"amdOff", core::FormatIds(amdOffDisplays) },

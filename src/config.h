@@ -19,6 +19,7 @@ struct Config {
     bool nvidiaFloor = true;             // NVIDIA: hold the refresh floor while a listed program has focus
     core::Pairs nvidiaOwnIntervals;      // display id : the longest time between two refreshes (microseconds)
                                          // the display has by itself, to put back when the floor comes off
+    std::vector<uint64_t> screensOff;            // screens (NVIDIA display ids) the user switched off in Monitors
     std::vector<uint64_t> nvidiaFloorDisplays;   // displays holding our floor, owed their own range back
     bool amdFix = false;                 // AMD: switch FreeSync off while a listed program has focus
     std::vector<uint64_t> amdOffDisplays;        // displays whose FreeSync we switched off and still owe back

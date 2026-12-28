@@ -32,12 +32,12 @@ const UINT WM_SCAN_DONE = WM_APP + 20;   // wParam: scan number, lParam: ScanRes
 const int kSearchId = 10;
 const int kRenameId = 11;
 
-enum Tab { TabGames, TabPrograms, TabSettings, TabCount };
+enum Tab { TabGames, TabPrograms, TabMonitors, TabSettings, TabCount };
 
 enum Kind {
     HitNone,
     HitTab,          // a: tab
-    HitToggle,       // a: game index (b 0), or a setting (b 1)
+    HitToggle,       // a: game index (b 0), a setting (b 1), or a screen (b 2)
     HitPill,         // a: game index (b 0) or list index (b 1): how far the rate may drop
     HitExeMenu,      // a: game index: which exe is the game's
     HitButton,       // a: Button
@@ -83,7 +83,7 @@ struct State {
     bool comReady = false;
 
     int tab = TabGames;
-    int scroll[TabCount] = { 0, 0, 0 };
+    int scroll[TabCount] = {};
     int contentHeight = 0;     // of the scrolling part of the current page
     RECT listArea = {};        // where the scrolling part is drawn
     std::vector<Hit> hits;
@@ -488,7 +488,7 @@ int DrawHeader(Painter& p, const RECT& client) {
     int x = S(kMargin);
     p.Text(L"Flickerless", { x, S(18), client.right - x, S(18) + S(40) }, s.title, s.t.text);
     p.Text(host::Status(), { x, S(58), client.right - x, S(58) + S(20) }, s.small, s.t.text2);
-    static const wchar_t* kTabs[] = { L"Games", L"Programs", L"Settings" };
+    static const wchar_t* kTabs[] = { L"Games", L"Programs", L"Monitors", L"Settings" };
     int tx = x, top = S(92), h = S(36);
     for (int i = 0; i < TabCount; i++) {
         int w = p.Width(kTabs[i], s.strong);   // room for the bold label of the selected tab
@@ -719,6 +719,45 @@ RECT SettingCard(Painter& p, int& y, int left, int right, const std::wstring& ti
     return card;
 }
 
+// The screens that can flicker (G-SYNC on), each with a switch. Screens without G-SYNC, such
+// as a TV, are left out: there is nothing to reduce on them.
+void DrawMonitors(Painter& p, const RECT& client, int top) {
+    int left = S(kMargin), right = client.right - S(kMargin);
+    s.listArea = { left, top, right, client.bottom - S(16) };
+    HRGN clip = CreateRectRgn(s.listArea.left - S(2), s.listArea.top, s.listArea.right + S(16), s.listArea.bottom);
+    SelectClipRgn(p.dc, clip);
+    p.g.SetClip(Rect(s.listArea.left - S(2), s.listArea.top, s.listArea.right - s.listArea.left + S(18), s.listArea.bottom - s.listArea.top));
+    int y = top - s.scroll[TabMonitors];
+
+    std::vector<host::Screen> screens = host::Screens();
+    if (!host::NvidiaFound())
+        y = DrawNote(p, y, left, right, L"No NVIDIA graphics driver was found, so there are no screens to reduce flicker on.", s.t.text2);
+    else if (screens.empty())
+        y = DrawNote(p, y, left, right,
+                     L"No screen with G-SYNC on was found. Switch G-SYNC on in the NVIDIA Control Panel (for windowed and full "
+                     L"screen mode) and the screen shows up here.",
+                     s.t.text2);
+    else
+        y = DrawNote(p, y, left, right,
+                     screens.size() == 1 ? L"Your G-SYNC screen. Flicker is reduced on it while a game that is switched on is in front."
+                                         : L"Your G-SYNC screens. Flicker is reduced on the screen the game is on; switch off any you "
+                                           L"don't want it on.",
+                     s.t.text2);
+    y += S(12);
+    for (size_t i = 0; i < screens.size(); i++) {
+        const host::Screen& screen = screens[i];
+        std::wstring text = screen.details + (screen.on ? L"" : L". Switched off: games on this screen are left as they are.");
+        if (screen.on && !screen.now.empty()) text += L"\n" + screen.now;
+        RECT card = SettingCard(p, y, left, right, screen.name, text, S(110));
+        DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, screen.on, true, HitToggle, (int)i, 2);
+    }
+    y += S(8);
+    s.contentHeight = y + s.scroll[TabMonitors] - top;
+    p.g.ResetClip();
+    SelectClipRgn(p.dc, nullptr);
+    DeleteObject(clip);
+}
+
 void DrawSettings(Painter& p, const RECT& client, int top) {
     int left = S(kMargin), right = client.right - S(kMargin);
     s.listArea = { left, top, right, client.bottom - S(16) };
@@ -827,6 +866,7 @@ void Paint() {
             int top = DrawHeader(p, client);
             if (s.tab == TabGames) DrawGames(p, client, top);
             else if (s.tab == TabPrograms) DrawPrograms(p, client, top);
+            else if (s.tab == TabMonitors) DrawMonitors(p, client, top);
             else DrawSettings(p, client, top);
             ClampScroll();
             if (s.scroll[s.tab] == before) DrawScrollBar(p);
@@ -1037,6 +1077,9 @@ void OnClick(const Hit& hit) {
             if (hit.a == SettingAutostart) SetAutostart(!AutostartEnabled());
             if (hit.a == SettingNotify) host::SetNotify(!host::NotifyOn());
             if (hit.a == SettingAutoUpdate) host::SetAutoUpdate(!host::Updates().automatic);
+        } else if (hit.b == 2) {
+            std::vector<host::Screen> screens = host::Screens();
+            if (hit.a < (int)screens.size()) host::SetScreenOn(screens[hit.a].id, !screens[hit.a].on);
         } else if (hit.a < (int)s.games.size()) {
             const games::Game& game = s.games[hit.a];
             std::wstring listed = ListedExe(game, apps);

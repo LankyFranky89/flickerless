@@ -403,6 +403,41 @@ const nvidia::DisplayInfo& DisplayOn(const std::wstring& device) {
     return g.bestDisplay;
 }
 
+// Whether the user switched flicker reduction off for the screen with that Windows name.
+bool ScreenOff(const std::wstring& device) {
+    if (device.empty() || g.config.screensOff.empty()) return false;
+    for (const nvidia::DisplayInfo& display : g.displays)
+        if (lstrcmpiW(display.device.c_str(), device.c_str()) == 0)
+            return std::find(g.config.screensOff.begin(), g.config.screensOff.end(), (uint64_t)display.id) != g.config.screensOff.end();
+    return false;
+}
+
+// The monitor's own name ("LG ULTRAGEAR"), from Windows' display paths; "" if not known.
+std::wstring MonitorName(const std::wstring& device) {
+    UINT32 paths = 0, modes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS || !paths) return L"";
+    std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
+    std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, path.data(), &modes, mode.data(), nullptr) != ERROR_SUCCESS) return L"";
+    for (UINT32 i = 0; i < paths; i++) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = path[i].sourceInfo.adapterId;
+        source.header.id = path[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) continue;
+        if (lstrcmpiW(source.viewGdiDeviceName, device.c_str()) != 0) continue;
+        DISPLAYCONFIG_TARGET_DEVICE_NAME target = {};
+        target.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        target.header.size = sizeof(target);
+        target.header.adapterId = path[i].targetInfo.adapterId;
+        target.header.id = path[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS && target.monitorFriendlyDeviceName[0])
+            return target.monitorFriendlyDeviceName;
+    }
+    return L"";
+}
+
 // The display the window's numbers are worked out for: the one the last listed program (a
 // game, mostly) was on, else the best one (G-SYNC on, the highest refresh rate). Not simply
 // the last program's: a browser or chat on a second screen or the TV would show that one.
@@ -604,7 +639,9 @@ void UpdateState() {
     const core::App* app = g.config.FindApp(g.focusedExe);
     // the flicker test in front, with its fix on, counts as a listed program with its own floor
     bool testing = g.testWindow && g.focusedWindow == g.testWindow;
-    bool listed = app != nullptr || (testing && g.testFix);
+    // a screen switched off in the Monitors tab: nothing is done for what is on it
+    bool screenOff = (app || testing) && ScreenOff(g.focusedDevice);
+    bool listed = (app != nullptr || (testing && g.testFix)) && !screenOff;
     if (NvidiaFixOn()) {
         if (app) g.wantedFloor = app->floor;
         else if (testing && g.testFix) g.wantedFloor = { g.testMode, 0 };
@@ -618,6 +655,7 @@ void UpdateState() {
     if (AmdFixOn()) DriveHold(g.amdHold, listed, AmdEngage, AmdRelease);
 
     std::wstring status = StatusText(testing ? L"flicker test" : g.focusedExe, listed);
+    if (screenOff) status = (testing ? std::wstring(L"flicker test") : g.focusedExe) + L": listed, but its screen is switched off in Monitors";
     if (testing && !g.testFix) status = L"flicker test: fix off, VRR follows the frame rate";
     if (g.testWindow) UpdateTestStatus(testing);
     AnnounceFix(g.focusedExe, app && g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty());
@@ -637,6 +675,7 @@ void UpdateState() {
     if (status != g.lastStatus) {   // one log line per change, to see afterwards what was done when
         g.lastStatus = status;
         Log(L"focus: %ls", status.c_str());
+        ui::Refresh();   // the Monitors tab says what is done on each screen
     }
 
     // One timer, set for exactly the next moment something is due, rather than one that
@@ -1459,10 +1498,11 @@ std::wstring Status() {
         text += L"  \x00B7  " + std::to_wstring(PanelDisplay().modeHz) + L" Hz display";
         if (PanelDisplay().ownMinHz) text += L", goes down to " + std::to_wstring(PanelDisplay().ownMinHz) + L" Hz by itself";
         if (!PanelDisplay().vrr) text += L"  \x00B7  G-SYNC looks switched off";
-        // the other screens on the NVIDIA card, so it is clear which one the numbers are for
+        // the other G-SYNC screens, so it is clear which one the numbers are for (screens
+        // without G-SYNC, such as a TV, have nothing to flicker and are left out)
         std::wstring others;
         for (const nvidia::DisplayInfo& display : g.displays) {
-            if (display.id == PanelDisplay().id) continue;
+            if (display.id == PanelDisplay().id || !display.vrr) continue;
             others += (others.empty() ? L"" : L", ") + std::to_wstring(display.modeHz) + L" Hz" + (display.vrr ? L" (G-SYNC)" : L"");
         }
         if (!others.empty()) text += L"  \x00B7  other screens: " + others;
@@ -1472,6 +1512,41 @@ std::wstring Status() {
 }
 
 bool NvidiaFound() { return g.nvidiaPresent; }
+
+std::vector<Screen> Screens() {
+    std::vector<Screen> screens;
+    int number = 0;
+    for (const nvidia::DisplayInfo& display : g.displays) {
+        number++;
+        if (!display.vrr) continue;   // only screens that can flicker are worth a card
+        Screen screen;
+        screen.id = display.id;
+        screen.name = MonitorName(display.device);
+        if (screen.name.empty()) screen.name = L"Screen " + std::to_wstring(number);
+        screen.details = std::to_wstring(display.modeHz) + L" Hz, G-SYNC on";
+        if (display.ownMinHz) screen.details += L", goes down to " + std::to_wstring(display.ownMinHz) + L" Hz by itself";
+        screen.on = std::find(g.config.screensOff.begin(), g.config.screensOff.end(), (uint64_t)display.id) == g.config.screensOff.end();
+        bool holding = g.floorHold.Engaged() &&
+                       std::find(g.config.nvidiaFloorDisplays.begin(), g.config.nvidiaFloorDisplays.end(), (uint64_t)display.id) !=
+                           g.config.nvidiaFloorDisplays.end();
+        if (holding) {
+            std::wstring name = ui::NameFor(g.focusedExe);
+            screen.now = L"Reducing flicker now: " + (name.empty() ? g.focusedExe : name) + L", " +
+                         std::to_wstring(FloorHzOn(display, g.appliedFloor)) + L" Hz or more";
+        }
+        screens.push_back(screen);
+    }
+    return screens;
+}
+
+void SetScreenOn(uint64_t id, bool on) {
+    auto& off = g.config.screensOff;
+    off.erase(std::remove(off.begin(), off.end(), id), off.end());
+    if (!on) off.push_back(id);
+    g.config.SaveSettings();
+    Log(L"monitors: screen %08X switched %ls", (unsigned)id, on ? L"on" : L"off");
+    UpdateState();   // a game on that screen gets the floor, or loses it, at once
+}
 bool FixOn() { return g.config.nvidiaFloor; }
 
 void SetFixOn(bool on) {

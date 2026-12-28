@@ -37,6 +37,16 @@ void SetFloor(const std::wstring& exe, core::FloorMode mode);
 
 std::wstring GameName(const std::wstring& folder);                  // the user's name for it, "" if none
 void SetGameName(const std::wstring& folder, const std::wstring& name);   // "" puts the found name back
+// The screens with G-SYNC (or FreeSync), for the Monitors tab
+struct Screen {
+    uint64_t id = 0;
+    std::wstring name;      // "LG ULTRAGEAR", or "Screen 1" when Windows does not say
+    std::wstring details;   // "240 Hz, G-SYNC on, goes down to 48 Hz by itself"
+    std::wstring now;       // what Flickerless does on it right now, "" if nothing
+    bool on = true;         // flicker is reduced on it
+};
+std::vector<Screen> Screens();
+void SetScreenOn(uint64_t id, bool on);
 std::vector<std::wstring> AddedGames();                    // exes the user added, full paths
 void SetAddedGames(const std::vector<std::wstring>& exes);
 struct UpdateInfo {
