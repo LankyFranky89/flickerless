@@ -195,10 +195,10 @@ settings ""; applist flickertest.exe
 printf 0 > "$VT/nvsync.txt"
 start_tray
 focus flickertest.exe 3
-check "G-SYNC off on the display: no floor" has "$LOG" "not in G-SYNC mode, nothing to hold"
-check "and the tray icon shows an orange dot" has "$LOG" "tray icon: cannot work now (orange dot)"
-check "and the display was not touched" hasnt "$VT/nvapi.log" "SetAdaptiveSyncData"
-check "the status says why" has "$LOG" "focus: flickertest.exe: listed, but no display is in VRR mode"
+check "G-SYNC off on the display: the program is left alone" has "$LOG" "flickertest.exe: listed, but its screen has no G-SYNC, so it is left alone"
+check "and the display is not touched" hasnt "$VT/nvapi.log" "SetAdaptiveSyncData"
+check "and the tray icon stays plain" hasnt "$LOG" "orange dot"
+check "the status says why" has "$LOG" "focus: flickertest.exe: listed, but its screen has no G-SYNC"
 stop_tray
 reset; cp "$T/nvapi64.dll" "$SYS32/"
 settings "nvidiaFloor=0"; applist flickertest.exe
@@ -689,8 +689,10 @@ printf x > "$VT/nvinitfail.txt"
 start_tray
 check "the driver did not start" has "$LOG" "NvAPI_Initialize returned -1"
 check "so there is no fix for now" has "$LOG" "nvidia 0 ("
+focus flickertest.exe 2
+check "a listed game while the driver does not answer: orange dot" has "$LOG" "tray icon: cannot work now (orange dot)"
 rm -f "$VT/nvinitfail.txt"
-sleep 19   # asked again 10 seconds after the start, on the next 5 second tick
+sleep 17   # asked again 10 seconds after the start, on the next 5 second tick
 check "it was asked again later and answers" has "$LOG" "nvidia: the driver answers again"
 focus flickertest.exe 3
 check "and the floor works" has "$VT/nvapi.log" "interval=16750 us"

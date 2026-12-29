@@ -447,6 +447,16 @@ void UpdateOverlay(bool show) {
     if (!was) SetTimer(g.window, kOverlayTimerId, kOverlayEveryMs, nullptr);
 }
 
+// Whether the screen with that Windows name cannot do G-SYNC (a TV, a plain monitor, a screen
+// on another graphics card): Flickerless leaves programs on it alone. Not known yet (no NVIDIA
+// driver answering, no displays surveyed): false, so nothing changes until it is.
+bool ScreenWithoutVrr(const std::wstring& device) {
+    if (!g.nvidiaPresent || g.displays.empty() || device.empty()) return false;
+    for (const nvidia::DisplayInfo& display : g.displays)
+        if (lstrcmpiW(display.device.c_str(), device.c_str()) == 0) return !display.vrr;
+    return true;   // not on the NVIDIA card at all
+}
+
 // Whether the user switched flicker reduction off for the screen with that Windows name.
 bool ScreenOff(const std::wstring& device) {
     if (device.empty() || g.config.screensOff.empty()) return false;
@@ -686,6 +696,9 @@ void UpdateState() {
     bool testing = g.testWindow && g.focusedWindow == g.testWindow;
     // a screen switched off in the Monitors tab: nothing is done for what is on it
     bool screenOff = (app || testing) && ScreenOff(g.focusedDevice);
+    // and only screens with G-SYNC are worked on
+    bool noVrrScreen = (app || testing) && !screenOff && !AmdFixOn() && ScreenWithoutVrr(g.focusedDevice);
+    screenOff = screenOff || noVrrScreen;
     bool listed = (app != nullptr || (testing && g.testFix)) && !screenOff;
     if (NvidiaFixOn()) {
         if (app) g.wantedFloor = app->floor;
@@ -700,7 +713,10 @@ void UpdateState() {
     if (AmdFixOn()) DriveHold(g.amdHold, listed, AmdEngage, AmdRelease);
 
     std::wstring status = StatusText(testing ? L"flicker test" : g.focusedExe, listed);
-    if (screenOff) status = (testing ? std::wstring(L"flicker test") : g.focusedExe) + L": listed, but its screen is switched off in Monitors";
+    if (screenOff)
+        status = (testing ? std::wstring(L"flicker test") : g.focusedExe) +
+                 (noVrrScreen ? L": listed, but its screen has no G-SYNC, so it is left alone"
+                              : L": listed, but its screen is switched off in Monitors");
     if (testing && !g.testFix) status = L"flicker test: fix off, VRR follows the frame rate";
     if (g.testWindow) UpdateTestStatus(testing);
     AnnounceFix(g.focusedExe, app && g.floorHold.Engaged() && !g.config.nvidiaFloorDisplays.empty());
