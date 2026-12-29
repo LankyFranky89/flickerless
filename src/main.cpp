@@ -496,7 +496,11 @@ std::wstring MonitorName(const std::wstring& device) {
 // game, mostly) was on, else the best one (G-SYNC on, the highest refresh rate). Not simply
 // the last program's: a browser or chat on a second screen or the TV would show that one.
 // The floor itself goes on the display of the program in front (UpdateState).
-const nvidia::DisplayInfo& PanelDisplay() { return DisplayOn(g.lastGameDevice); }
+// Only a G-SYNC screen: Flickerless does nothing on the others, so their numbers would mislead.
+const nvidia::DisplayInfo& PanelDisplay() {
+    const nvidia::DisplayInfo& last = DisplayOn(g.lastGameDevice);
+    return last.vrr || !g.bestDisplay.vrr ? last : g.bestDisplay;
+}
 
 // Whether the per-program floor choices can be offered: an NVIDIA display to work them out for.
 bool FloorChoices() { return g.nvidiaPresent && PanelDisplay().modeHz != 0; }
@@ -704,7 +708,7 @@ void UpdateState() {
         if (app) g.wantedFloor = app->floor;
         else if (testing && g.testFix) g.wantedFloor = { g.testMode, 0 };
         if (listed) g.wantedDevice = g.focusedDevice;
-        if (app) g.lastGameDevice = g.focusedDevice;
+        if (app && !ScreenWithoutVrr(g.focusedDevice)) g.lastGameDevice = g.focusedDevice;
         DriveHold(g.floorHold, listed, NvidiaEngage, NvidiaRelease);
         // focus went straight to a program with another floor or on another monitor, or its
         // floor was changed in the window
