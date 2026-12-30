@@ -386,8 +386,6 @@ void Start(HINSTANCE instance, HWND app) {
     }
 }
 
-bool Running() { return g_running != 0; }
-
 void Stop() {
     HWND window = g_window;
     if (window) PostMessageW(window, WM_CLOSE, 0, 0);

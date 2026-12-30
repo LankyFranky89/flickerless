@@ -90,7 +90,8 @@ void WINAPI OnEvent(PEVENT_RECORD record) {
     int64_t time = record->EventHeader.TimeStamp.QuadPart;
     AcquireSRWLockExclusive(&g_lock);
     Screen& screen = g_screens[target];
-    if (screen.times.empty() || time > screen.times.back()) {
+    // Less than a millisecond after the last one is the same refresh, told by both events.
+    if (screen.times.empty() || time - screen.times.back() > g_frequency / 1000) {
         screen.times.push_back(time);
         if (screen.times.size() > kKeep) screen.times.erase(screen.times.begin(), screen.times.begin() + (screen.times.size() - kKeep));
         screen.seenAt = GetTickCount64();
@@ -98,8 +99,10 @@ void WINAPI OnEvent(PEVENT_RECORD record) {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-DWORD WINAPI ReadEvents(LPVOID) {
-    ULONG result = ProcessTrace(&g_trace, 1, nullptr, nullptr);   // returns when the session stops
+DWORD WINAPI ReadEvents(LPVOID parameter) {
+    TRACEHANDLE trace = *(TRACEHANDLE*)parameter;   // its own copy: Stop clears g_trace, maybe before this runs
+    delete (TRACEHANDLE*)parameter;
+    ULONG result = ProcessTrace(&trace, 1, nullptr, nullptr);   // returns when the session stops
     if (result != ERROR_SUCCESS && result != ERROR_CANCELLED) Log(L"overlay: reading vsync events stopped, code %lu", result);
     return 0;
 }
@@ -182,7 +185,14 @@ bool Start() {
         g_state = error == ERROR_ACCESS_DENIED ? State::NoPermission : State::Failed;
         return false;
     }
-    g_thread = CreateThread(nullptr, 0, ReadEvents, nullptr, 0, nullptr);
+    auto* handle = new TRACEHANDLE(g_trace);
+    g_thread = CreateThread(nullptr, 0, ReadEvents, handle, 0, nullptr);
+    if (!g_thread) {
+        delete handle;
+        Stop();
+        g_state = State::Failed;
+        return false;
+    }
     g_state = State::Running;
     Log(L"overlay: reading vsync events");
     return true;
@@ -235,26 +245,6 @@ double Hz(uint32_t target) {
     }
     ReleaseSRWLockShared(&g_lock);
     return hz;
-}
-
-bool TargetIdFor(const std::wstring& device, uint32_t* target) {
-    UINT32 paths = 0, modes = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS || !paths) return false;
-    std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
-    std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, path.data(), &modes, mode.data(), nullptr) != ERROR_SUCCESS) return false;
-    for (UINT32 i = 0; i < paths; i++) {
-        DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
-        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-        source.header.size = sizeof(source);
-        source.header.adapterId = path[i].sourceInfo.adapterId;
-        source.header.id = path[i].sourceInfo.id;
-        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) continue;
-        if (lstrcmpiW(source.viewGdiDeviceName, device.c_str()) != 0) continue;
-        *target = path[i].targetInfo.id;
-        return true;
-    }
-    return false;
 }
 
 }  // namespace vsync

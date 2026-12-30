@@ -73,6 +73,7 @@ struct State {
     HWND window = nullptr, search = nullptr;
     HWND rename = nullptr;     // the edit box over a game's name while it is renamed
     int renaming = -1;         // that game's index
+    std::wstring renamingFolder;   // and its folder, to find it again when a scan ends meanwhile
     HWND sink = nullptr;   // a hidden window that receives scan results, open or closed
     UINT dpi = 96;
     Theme t;
@@ -103,6 +104,13 @@ struct State {
 State s;
 
 int S(int v) { return MulDiv(v, (int)s.dpi, 96); }
+
+// The game in that folder: its index in the current scan, -1 if it is gone.
+int GameIn(const std::wstring& folder) {
+    for (size_t i = 0; i < s.games.size(); i++)
+        if (s.games[i].folder == folder) return (int)i;
+    return -1;
+}
 
 // ---------------------------------------------------------------- theme
 
@@ -522,6 +530,24 @@ void DrawScrollBar(Painter& p) {
     AddHit({ x - S(8), y, x + S(8), y + thumb }, HitThumb, 0);
 }
 
+// While it exists, drawing stays inside s.listArea, the scrolling part (with room for the
+// cards' borders and the scroll bar).
+struct ListClip {
+    Painter& p;
+    explicit ListClip(Painter& painter) : p(painter) {
+        const RECT& a = s.listArea;
+        HRGN region = CreateRectRgn(a.left - S(2), a.top, a.right + S(16), a.bottom);
+        SelectClipRgn(p.dc, region);   // takes a copy
+        DeleteObject(region);
+        p.g.SetClip(Rect(a.left - S(2), a.top, a.right - a.left + S(18), a.bottom - a.top));
+    }
+    ~ListClip() {
+        p.g.ResetClip();
+        SelectClipRgn(p.dc, nullptr);
+    }
+    ListClip(const ListClip&) = delete;
+};
+
 // One line of grey text in the content area, wrapped.
 int DrawNote(Painter& p, int y, int left, int right, const std::wstring& text, COLORREF color) {
     int h = p.Height(text, right - left, s.body);
@@ -578,9 +604,7 @@ void DrawGames(Painter& p, const RECT& client, int top) {
     s.listArea = { left, y, right, client.bottom - S(16) };
     int rowH = S(64), gap = S(4);
     int count = 0;
-    HRGN clip = CreateRectRgn(s.listArea.left - S(2), s.listArea.top, s.listArea.right + S(16), s.listArea.bottom);
-    SelectClipRgn(p.dc, clip);
-    p.g.SetClip(Rect(s.listArea.left - S(2), s.listArea.top, s.listArea.right - s.listArea.left + S(18), s.listArea.bottom - s.listArea.top));
+    ListClip clip(p);
     int ry = s.listArea.top - s.scroll[TabGames];
     bool canFloor = host::FloorChoices();
     std::vector<size_t> order(s.games.size());   // by the names shown, which the user may have changed
@@ -662,9 +686,6 @@ void DrawGames(Painter& p, const RECT& client, int top) {
                     L"somewhere else, choose \"Add game\" and pick its exe.";
         if (!empty.empty()) DrawNote(p, s.listArea.top + S(8), left, right, empty, s.t.text2);
     }
-    p.g.ResetClip();
-    SelectClipRgn(p.dc, nullptr);
-    DeleteObject(clip);
 }
 
 void DrawPrograms(Painter& p, const RECT& client, int top) {
@@ -682,9 +703,7 @@ void DrawPrograms(Painter& p, const RECT& client, int top) {
 
     s.listArea = { left, y, right, client.bottom - S(16) };
     int rowH = S(64), gap = S(4);
-    HRGN clip = CreateRectRgn(s.listArea.left - S(2), s.listArea.top, s.listArea.right + S(16), s.listArea.bottom);
-    SelectClipRgn(p.dc, clip);
-    p.g.SetClip(Rect(s.listArea.left - S(2), s.listArea.top, s.listArea.right - s.listArea.left + S(18), s.listArea.bottom - s.listArea.top));
+    ListClip clip(p);
     int ry = s.listArea.top - s.scroll[TabPrograms];
     bool canFloor = host::FloorChoices();
     for (size_t i = 0; i < others.size(); i++) {
@@ -702,9 +721,6 @@ void DrawPrograms(Painter& p, const RECT& client, int top) {
     }
     s.contentHeight = ry + s.scroll[TabPrograms] - s.listArea.top;
     if (others.empty()) DrawNote(p, s.listArea.top + S(8), left, right, L"No other programs are on the list.", s.t.text2);
-    p.g.ResetClip();
-    SelectClipRgn(p.dc, nullptr);
-    DeleteObject(clip);
 }
 
 // A settings card: title and description on the left; returns the card for the caller's controls.
@@ -724,9 +740,7 @@ RECT SettingCard(Painter& p, int& y, int left, int right, const std::wstring& ti
 void DrawMonitors(Painter& p, const RECT& client, int top) {
     int left = S(kMargin), right = client.right - S(kMargin);
     s.listArea = { left, top, right, client.bottom - S(16) };
-    HRGN clip = CreateRectRgn(s.listArea.left - S(2), s.listArea.top, s.listArea.right + S(16), s.listArea.bottom);
-    SelectClipRgn(p.dc, clip);
-    p.g.SetClip(Rect(s.listArea.left - S(2), s.listArea.top, s.listArea.right - s.listArea.left + S(18), s.listArea.bottom - s.listArea.top));
+    ListClip clip(p);
     int y = top - s.scroll[TabMonitors];
 
     std::vector<host::Screen> screens = host::Screens();
@@ -753,9 +767,6 @@ void DrawMonitors(Painter& p, const RECT& client, int top) {
     }
     y += S(8);
     s.contentHeight = y + s.scroll[TabMonitors] - top;
-    p.g.ResetClip();
-    SelectClipRgn(p.dc, nullptr);
-    DeleteObject(clip);
 }
 
 // Puts text on the clipboard.
@@ -775,9 +786,7 @@ void CopyText(const std::wstring& text) {
 void DrawSettings(Painter& p, const RECT& client, int top) {
     int left = S(kMargin), right = client.right - S(kMargin);
     s.listArea = { left, top, right, client.bottom - S(16) };
-    HRGN clip = CreateRectRgn(s.listArea.left - S(2), s.listArea.top, s.listArea.right + S(16), s.listArea.bottom);
-    SelectClipRgn(p.dc, clip);
-    p.g.SetClip(Rect(s.listArea.left - S(2), s.listArea.top, s.listArea.right - s.listArea.left + S(18), s.listArea.bottom - s.listArea.top));
+    ListClip clip(p);
     int y = top - s.scroll[TabSettings];
 
     bool nvidia = host::NvidiaFound();
@@ -793,15 +802,16 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
     DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, host::NotifyOn(), true, HitToggle, SettingNotify, 1);
 
     std::wstring overlayNote = host::OverlayNote();
+    bool needsCommand = !host::OverlayCommand().empty();
     card = SettingCard(p, y, left, right, L"In-game overlay",
                        L"Shows the screen's live refresh rate in the top left corner while a game that is switched on is in "
                        L"front. Works in windowed and borderless full screen mode, not in exclusive full screen." +
                            (overlayNote.empty() ? L"" : L" " + overlayNote),
-                       S(overlayNote.find(L"PowerShell") != std::wstring::npos ? 270 : 110));
+                       S(needsCommand ? 270 : 110));
     {
         int cy = (card.top + card.bottom) / 2;
         int edge = DrawToggle(p, card.right - S(16), cy, host::OverlayOn(), true, HitToggle, SettingOverlay, 1);
-        if (overlayNote.find(L"PowerShell") != std::wstring::npos)
+        if (needsCommand)
             DrawButton(p, edge - S(16), cy, L"Copy command", nullptr, false, HitButton, BtnCopyCommand);
     }
 
@@ -858,9 +868,6 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
                  std::wstring(L"Flickerless ") + update::kVersion + L". Based on VRR De-Flickerer by SnakeTech, used under the Apache License 2.0.", s.t.text3);
     y += S(8);
     s.contentHeight = y + s.scroll[TabSettings] - top;
-    p.g.ResetClip();
-    SelectClipRgn(p.dc, nullptr);
-    DeleteObject(clip);
 }
 
 void ClampScroll() {
@@ -1058,6 +1065,7 @@ void StartRename(int index) {
     EndRename(true);
     if (index < 0 || index >= (int)s.games.size()) return;
     s.renaming = index;
+    s.renamingFolder = s.games[index].folder;
     s.rename = CreateWindowExW(0, L"EDIT", Shown(s.games[index]).c_str(), WS_CHILD | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 10, 10,
                                s.window, (HMENU)(INT_PTR)kRenameId, s.instance, nullptr);
     if (!s.rename) { s.renaming = -1; return; }
@@ -1084,7 +1092,7 @@ void RowMenu(int index, POINT at) {
     std::wstring folder = game.folder;
     UINT chosen = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, 0, s.window, nullptr);
     DestroyMenu(menu);
-    if (chosen == 1) StartRename(index);
+    if (chosen == 1) StartRename(GameIn(folder));   // a scan may have ended while the menu was open
     if (chosen == 2) { host::SetGameName(folder, L""); Redraw(); }
     if (chosen == 3) ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (chosen == 4) RemoveAdded(addedExe);
@@ -1146,7 +1154,7 @@ void OnClick(const Hit& hit) {
         case BtnAddProgram: AddProgram(); break;
         case BtnEditList: host::EditList(); break;
         case BtnOpenLog: host::OpenLog(); break;
-        case BtnCopyCommand: CopyText(L"Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME"); break;
+        case BtnCopyCommand: CopyText(host::OverlayCommand()); break;
         case BtnOpenFolder: host::OpenConfigFolder(); break;
         case BtnFlickerTest: host::StartFlickerTest(); break;
         case BtnCheckUpdate: host::CheckUpdates(); break;
@@ -1341,6 +1349,11 @@ LRESULT CALLBACK SinkProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
             s.icons = std::move(found->icons);
             s.scanning = false;
             s.scanned = true;
+            s.hits.clear();   // they point at the games of the scan before; the redraw makes new ones
+            if (s.rename) {
+                s.renaming = GameIn(s.renamingFolder);
+                if (s.renaming < 0) EndRename(false);
+            }
         } else {
             for (HICON icon : found->icons)
                 if (icon) DestroyIcon(icon);
@@ -1416,12 +1429,7 @@ void Open(HINSTANCE instance) {
     POINT cursor;
     GetCursorPos(&cursor);
     HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
-    UINT dpiX = 96, dpiY = 96;
-    typedef HRESULT(WINAPI * GetDpi)(HMONITOR, int, UINT*, UINT*);
-    HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    auto getDpi = shcore ? (GetDpi)(void*)GetProcAddress(shcore, "GetDpiForMonitor") : nullptr;
-    if (!getDpi || FAILED(getDpi(monitor, 0, &dpiX, &dpiY))) dpiX = 96;
-    s.dpi = dpiX;
+    s.dpi = MonitorDpi(monitor);
     MONITORINFO info = {};
     info.cbSize = sizeof info;
     GetMonitorInfoW(monitor, &info);
@@ -1460,8 +1468,6 @@ std::wstring NameFor(const std::wstring& exe) {
 void Refresh() {
     if (s.window) Redraw();
 }
-
-bool IsOpen() { return s.window != nullptr; }
 
 void Close() {
     if (s.window) DestroyWindow(s.window);

@@ -61,6 +61,7 @@ void SetAutoUpdate(bool on);
 
 bool OverlayOn();
 void SetOverlay(bool on);
+std::wstring OverlayCommand();            // the command that lets it be read, "" if none is needed
 std::wstring OverlayNote();               // why the live rate cannot be read, "" if it can (or the overlay is off)
 bool NotifyOn();
 void SetNotify(bool on);
@@ -75,7 +76,6 @@ namespace ui {
 
 void Open(HINSTANCE instance);   // shows the window, or brings it to the front
 void Refresh();                  // the list or settings changed elsewhere (hotkey, tray menu, file edit)
-bool IsOpen();
 std::wstring NameFor(const std::wstring& exe);   // the game's name if a scan found it, else ""
 void Rescan(HINSTANCE instance);                 // looks for games without opening the window
 void Close();

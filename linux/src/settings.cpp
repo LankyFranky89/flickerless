@@ -96,6 +96,8 @@ void Settings::SaveApps() const {
 }
 
 bool Settings::AppsChangedOnDisk() {
+    // missing for a moment is how many editors save: the list in use stays, it is not emptied
+    if (!QFileInfo::exists(AppsPath())) return false;
     qint64 stamp = QFileInfo(AppsPath()).lastModified().toMSecsSinceEpoch();
     if (stamp == appsStamp_) return false;
     LoadApps();

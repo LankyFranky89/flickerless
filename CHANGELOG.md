@@ -24,6 +24,16 @@ Flickerless itself:
 - The app now says "Reduce flicker" instead of "Fix flicker".
 - GitHub Actions: every push is built and tested, and a version tag builds and publishes the release. The in-app updater picks that release up.
 
+Fixed in a code review:
+
+- Letters outside ASCII (such as æ, ø and å) in game names and paths were garbled each time the settings were saved, so an added game in such a folder was lost.
+- An editor that saves apps.txt by deleting and renaming it could get the whole list replaced by the default one (on Linux: emptied).
+- A game stayed "left alone" if G-SYNC came on, or the driver finished starting, without Windows announcing a display change. The screen is now looked at again when the game comes to the front.
+- The Monitors tab could name the wrong program, or keep saying "Reducing flicker now" after the game lost focus.
+- Renaming a game while a scan finished could rename another game.
+- The overlay asked the display driver for the screen's number four times a second; now once.
+- The flicker test says so when it was started on a screen without G-SYNC.
+
 ## 1.1.0
 
 - Games list (Steam, Epic, GOG, EA, Ubisoft, Xbox), Add game / Add program by exe, renaming, game icons.

@@ -24,11 +24,7 @@ void Stop();      // stops both; also cleans up a session a crash left behind
 State Current();
 
 // Refreshes per second of that screen over the last quarter second, 0 if none were seen.
-// target: the screen's VidPN target id, as TargetIdFor gives it.
+// target: the screen's VidPN target id, as DisplayTarget (util.h) gives it.
 double Hz(uint32_t target);
-
-// The VidPN target id of the screen Windows calls `device` (\\.\DISPLAY1), from the
-// display paths; false if it is not in use.
-bool TargetIdFor(const std::wstring& device, uint32_t* target);
 
 }  // namespace vsync

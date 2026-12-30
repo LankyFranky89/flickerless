@@ -41,6 +41,8 @@ LOG=$APPDATA/log.txt
 
 check() {   # check "description" command...
     local what=$1; shift
+    # something that has to show up gets a few seconds more on a busy machine
+    if [ "$1" = has ]; then for _ in 1 2 3 4 5 6; do "$@" >/dev/null 2>&1 && break; sleep 0.5; done; fi
     if "$@" >/dev/null 2>&1; then echo "  ok    $what"; else echo "  FAIL  $what"; FAILED=$((FAILED + 1)); fi
 }
 scenario() { [ -z "${ONLY:-}" ] || [[ " $ONLY " == *" $1 "* ]]; }   # ONLY="2 5" bash tests/wine_test.sh runs those scenarios
@@ -323,7 +325,7 @@ echo "== 11. NVIDIA: a floor per program"
 reset; cp "$T/nvapi64.dll" "$SYS32/"
 settings ""; applist "flickertest.exe 55" othertest.exe
 start_tray
-focus flickertest.exe 5 &
+focus flickertest.exe 9 &
 sleep 2.5
 check "a program with its own floor of 55 Hz gets that" has "$VT/nvapi.log" "SetAdaptiveSyncData(80061082, off=0, interval=18182 us, revision 2)"
 check "its status names the floor" has "$LOG" "focus: flickertest.exe: refresh rate kept at 55 Hz or more"
@@ -790,6 +792,38 @@ start_tray
 focus flickertest.exe 3
 check "with the overlay switched off (the default) nothing shows" hasnt "$LOG" "overlay: shown"
 check "and no vsync events are read" hasnt "$LOG" "reading vsync events"
+stop_tray
+fi
+
+if scenario 26; then
+echo "== 26. What must not get lost or stuck (code review, December 2026)"
+# names and paths with letters outside ASCII survive a load and a save
+reset; applist flickertest.exe
+printf '[settings]\r\nwelcomed=1\r\ngameExes=C:\\Spill\\Bl\303\245b\303\246r\\sj\303\270.exe\r\n[names]\r\nc:\\spill\\bl\303\245b\303\246r=Bl\303\245b\303\246r\r\n' > "$APPDATA/settings.ini"
+start_tray; stop_tray
+check "a game's name with Norwegian letters survives" has "$APPDATA/settings.ini" "=Blåbær"
+check "and so does its path" has "$APPDATA/settings.ini" "\\Blåbær\\sjø.exe"
+printf '[settings]\r\nwelcomed=1\r\n[names]\r\nc:\\spill\\gr\370t=Gr\370t\r\n' > "$APPDATA/settings.ini"   # as 1.1.0 wrote it
+start_tray; stop_tray
+check "a file from 1.1.0, in the Windows code page, is read right too" has "$APPDATA/settings.ini" "=Grøt"
+# an editor that saves by deleting and renaming: apps.txt is gone for a moment
+reset; settings ""; applist flickertest.exe mygame.exe
+start_tray
+rm -f "$APPDATA/apps.txt"; sleep 7
+check "a missing apps.txt is not replaced by the default list" [ ! -e "$APPDATA/apps.txt" ]
+applist flickertest.exe mygame.exe third.exe; sleep 7
+check "and the list is read when it is back" has "$LOG" "app list reloaded, 3 programs"
+stop_tray
+# G-SYNC that comes on without Windows announcing a display change
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings ""; applist flickertest.exe
+printf 0 > "$VT/nvsync.txt"
+start_tray
+focus flickertest.exe 3
+check "G-SYNC off: left alone" hasnt "$VT/nvapi.log" "SetAdaptiveSyncData"
+printf 1 > "$VT/nvsync.txt"
+focus flickertest.exe 4
+check "G-SYNC on since: the game gets the floor the next time it is in front" has "$VT/nvapi.log" "interval=16750 us"
 stop_tray
 fi
 

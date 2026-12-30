@@ -47,7 +47,6 @@ const UINT WM_TRAY = WM_APP + 1;
 const UINT WM_FOCUS_EVENT = WM_APP + 2;
 const UINT WM_OPEN_WINDOW = WM_APP + 4;  // a second start of the exe asks the running one to show its window
 const int kHotkeyId = 1;
-// The app sleeps until Windows reports a focus change. Two timers fill the gaps:
 // The app sleeps until Windows reports a focus change, an edit to apps.txt (a change
 // notification on its folder) or the end of the driver setting's helper. Timers fill the gaps
 // (from VRR De-Flickerer 1.2.0):
@@ -67,6 +66,9 @@ const uint64_t kNvapiIdleMs = 60000;
 // A driver that stopped answering is asked again after this long, twice as long each time.
 const uint64_t kRetryFirstMs = 10000;
 const uint64_t kRetryLongestMs = 300000;
+// While a listed program is on a screen without G-SYNC, that is checked again this often:
+// G-SYNC can come on (or the driver finish starting) without Windows announcing it.
+const uint64_t kVrrLookMs = 60000;
 // The NVIDIA refresh floor is not a mode change, so it can follow the focus closely. The
 // short release delay covers the moment Windows reports no window while focus moves.
 const uint64_t kFloorEngageDelayMs = 0;
@@ -107,7 +109,6 @@ struct App {
     std::wstring focusedExe;            // focused program, lower-case file name ("" for ourselves)
     std::wstring focusedDevice;         // the monitor it is on, e.g. \\.\DISPLAY1
     std::wstring lastProgram;           // last focused program that is neither us nor the shell
-    std::wstring lastProgramDevice;     // the monitor it was on
     vsync::State lastVsyncState = vsync::State::Off;   // how the last try to read the live refresh rate went
     std::wstring lastGameDevice;        // the monitor the last listed program was on, for the window's numbers
     bool lastProgramFullscreen = false; // its window covered the whole screen, as a game's does
@@ -131,6 +132,12 @@ struct App {
     bool amdPresent = false;            // an AMD driver that can switch FreeSync
     core::FocusHold amdHold{kAmdEngageDelayMs, kAmdReleaseDelayMs};
     bool amdWarned = false;
+    bool listedNow = false;             // a listed program (or the test) is in front, on a screen that is worked on
+    HWND vrrLookWindow = nullptr;       // the program for which a screen without G-SYNC was last looked at again,
+    std::wstring vrrLookDevice;         // that screen,
+    uint64_t vrrLookedAt = 0;           // and when
+    std::wstring overlayDevice;         // the screen overlayTarget belongs to, "" if not looked up yet
+    uint32_t overlayTarget = 0;
     lfc::State lfc;                     // the frame doubling driver setting on the NVIDIA adapters
     bool lfcBusy = false;               // its helper is running (and may be restarting the driver)
     HANDLE lfcProcess = nullptr;        // the running helper; the message loop waits for it
@@ -321,16 +328,12 @@ void ReadFocus() {
     // Same window of the same process: the program has not changed, no need to look it up
     // again, also when it could not be read. Only a Store app's frame is looked at again
     // until the app inside it shows up.
-    if (window == g.focusedWindow && pid == g.focusedProcess && g.focusedExe != L"applicationframehost.exe") {
-        if (!g.focusedExe.empty() && g.focusedExe == g.lastProgram) g.lastProgramDevice = g.focusedDevice;
-        return;
-    }
+    if (window == g.focusedWindow && pid == g.focusedProcess && g.focusedExe != L"applicationframehost.exe") return;
     g.focusedWindow = window;
     g.focusedProcess = pid;
     g.focusedExe = pid == GetCurrentProcessId() ? L"" : Lower(core::BaseName(WindowExePath(window)));
     if (!g.focusedExe.empty() && !IsShellProcess(g.focusedExe)) {
         g.lastProgram = g.focusedExe;
-        g.lastProgramDevice = g.focusedDevice;
         g.lastProgramFullscreen = LooksLikeGame(window);
     }
 }
@@ -401,11 +404,23 @@ void SurveyDisplays() {
     else if (!g.vrrDisplays) Log(L"nvidia: no display is in G-SYNC mode");
 }
 
-// The NVIDIA display on that monitor, or the best one if it is not one of them.
-const nvidia::DisplayInfo& DisplayOn(const std::wstring& device) {
+// The NVIDIA display on that monitor, null if it is none of them.
+const nvidia::DisplayInfo* FindDisplay(const std::wstring& device) {
     for (const nvidia::DisplayInfo& display : g.displays)
-        if (!device.empty() && lstrcmpiW(display.device.c_str(), device.c_str()) == 0) return display;
-    return g.bestDisplay;
+        if (!device.empty() && lstrcmpiW(display.device.c_str(), device.c_str()) == 0) return &display;
+    return nullptr;
+}
+
+// The same, or the best one if it is none of them.
+const nvidia::DisplayInfo& DisplayOn(const std::wstring& device) {
+    const nvidia::DisplayInfo* display = FindDisplay(device);
+    return display ? *display : g.bestDisplay;
+}
+
+// The name to show for a program: the game's, or its exe's if it is no game found.
+std::wstring NameOrExe(const std::wstring& exe) {
+    std::wstring name = ui::NameFor(exe);
+    return name.empty() ? exe : name;
 }
 
 // The overlay: shown while a listed game (or the flicker test) is in front and the overlay is
@@ -429,8 +444,9 @@ void UpdateOverlay(bool show) {
     std::wstring text, note;
     switch (vsync::Current()) {
     case vsync::State::Running: {
-        uint32_t target = 0;
-        text = vsync::TargetIdFor(g.focusedDevice, &target) ? core::HzText(vsync::Hz(target)) : core::HzText(0);
+        if (g.overlayDevice != g.focusedDevice)
+            g.overlayDevice = DisplayTarget(g.focusedDevice, &g.overlayTarget, nullptr) ? g.focusedDevice : L"";
+        text = core::HzText(g.overlayDevice.empty() ? 0 : vsync::Hz(g.overlayTarget));
         break;
     }
     case vsync::State::NoPermission:
@@ -452,44 +468,34 @@ void UpdateOverlay(bool show) {
 // driver answering, no displays surveyed): false, so nothing changes until it is.
 bool ScreenWithoutVrr(const std::wstring& device) {
     if (!g.nvidiaPresent || g.displays.empty() || device.empty()) return false;
-    for (const nvidia::DisplayInfo& display : g.displays)
-        if (lstrcmpiW(display.device.c_str(), device.c_str()) == 0) return !display.vrr;
-    return true;   // not on the NVIDIA card at all
+    const nvidia::DisplayInfo* display = FindDisplay(device);
+    return !display || !display->vrr;   // null: not on the NVIDIA card at all
 }
 
 // Whether the user switched flicker reduction off for the screen with that Windows name.
+bool ScreenIdOff(uint64_t id) {
+    return std::find(g.config.screensOff.begin(), g.config.screensOff.end(), id) != g.config.screensOff.end();
+}
 bool ScreenOff(const std::wstring& device) {
-    if (device.empty() || g.config.screensOff.empty()) return false;
-    for (const nvidia::DisplayInfo& display : g.displays)
-        if (lstrcmpiW(display.device.c_str(), device.c_str()) == 0)
-            return std::find(g.config.screensOff.begin(), g.config.screensOff.end(), (uint64_t)display.id) != g.config.screensOff.end();
-    return false;
+    const nvidia::DisplayInfo* display = FindDisplay(device);
+    return display && ScreenIdOff(display->id);
 }
 
-// The monitor's own name ("LG ULTRAGEAR"), from Windows' display paths; "" if not known.
-std::wstring MonitorName(const std::wstring& device) {
-    UINT32 paths = 0, modes = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS || !paths) return L"";
-    std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
-    std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, path.data(), &modes, mode.data(), nullptr) != ERROR_SUCCESS) return L"";
-    for (UINT32 i = 0; i < paths; i++) {
-        DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
-        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-        source.header.size = sizeof(source);
-        source.header.adapterId = path[i].sourceInfo.adapterId;
-        source.header.id = path[i].sourceInfo.id;
-        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) continue;
-        if (lstrcmpiW(source.viewGdiDeviceName, device.c_str()) != 0) continue;
-        DISPLAYCONFIG_TARGET_DEVICE_NAME target = {};
-        target.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
-        target.header.size = sizeof(target);
-        target.header.adapterId = path[i].targetInfo.adapterId;
-        target.header.id = path[i].targetInfo.id;
-        if (DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS && target.monitorFriendlyDeviceName[0])
-            return target.monitorFriendlyDeviceName;
+// Looks at the displays again when a listed program comes to the front on a screen that had no
+// G-SYNC, and every kVrrLookMs while it stays there: what was read at the start or at the last
+// display change may be out of date, and would keep the program left alone for good.
+void LookAgainForVrr(bool wanted) {
+    if (!wanted || !NvidiaFixOn() || !ScreenWithoutVrr(g.focusedDevice)) {
+        g.vrrLookWindow = nullptr;
+        return;
     }
-    return L"";
+    uint64_t now = GetTickCount64();
+    if (g.vrrLookWindow == g.focusedWindow && g.vrrLookDevice == g.focusedDevice && now - g.vrrLookedAt < kVrrLookMs) return;
+    g.vrrLookWindow = g.focusedWindow;
+    g.vrrLookDevice = g.focusedDevice;
+    g.vrrLookedAt = now;
+    SurveyDisplays();
+    ui::Refresh();
 }
 
 // The display the window's numbers are worked out for: the one the last listed program (a
@@ -698,12 +704,14 @@ void UpdateState() {
     const core::App* app = g.config.FindApp(g.focusedExe);
     // the flicker test in front, with its fix on, counts as a listed program with its own floor
     bool testing = g.testWindow && g.focusedWindow == g.testWindow;
+    LookAgainForVrr(app || testing);
     // a screen switched off in the Monitors tab: nothing is done for what is on it
     bool screenOff = (app || testing) && ScreenOff(g.focusedDevice);
     // and only screens with G-SYNC are worked on
     bool noVrrScreen = (app || testing) && !screenOff && !AmdFixOn() && ScreenWithoutVrr(g.focusedDevice);
     screenOff = screenOff || noVrrScreen;
     bool listed = (app != nullptr || (testing && g.testFix)) && !screenOff;
+    g.listedNow = listed;
     if (NvidiaFixOn()) {
         if (app) g.wantedFloor = app->floor;
         else if (testing && g.testFix) g.wantedFloor = { g.testMode, 0 };
@@ -730,12 +738,10 @@ void UpdateState() {
     bool settling = listed && ((NvidiaFixOn() && g.floorHold.Pending()) || (AmdFixOn() && g.amdHold.Pending()));
     std::wstring tip = status;
     if (working && app) {
-        std::wstring name = ui::NameFor(g.focusedExe);
-        tip = L"Reducing flicker: " + (name.empty() ? g.focusedExe : name) +
+        tip = L"Reducing flicker: " + NameOrExe(g.focusedExe) +
               (g.floorHold.Engaged() ? L" (" + FloorShortText(g.appliedFloor) + L")" : L"");
     }
-    if (!(testing && !g.testFix)) SetTrayState(working ? TrayState::Active : listed && !settling ? TrayState::Warning : TrayState::Idle);
-    else SetTrayState(TrayState::Idle);
+    SetTrayState(working ? TrayState::Active : listed && !settling ? TrayState::Warning : TrayState::Idle);
     SetTip(std::wstring(kAppName) + L"\n" + tip);
     UpdateOverlay((app != nullptr || testing) && !screenOff);
     if (status != g.lastStatus) {   // one log line per change, to see afterwards what was done when
@@ -764,8 +770,7 @@ void AnnounceFix(const std::wstring& exe, bool held) {
     if (!g.config.notifyFix) return;
     std::wstring who = held ? exe : was;
     if (who.empty()) return;
-    std::wstring name = ui::NameFor(who);
-    if (name.empty()) name = who;
+    std::wstring name = NameOrExe(who);
     ULONGLONG tick = GetTickCount64();
     std::wstring key = (held ? L"on:" : L"off:") + who;
     auto last = g.announcedAt.find(key);
@@ -783,6 +788,7 @@ void UpdateTestStatus(bool testing) {
     else if (!g.nvidiaPresent) fix = L"no NVIDIA graphics driver was found, so nothing can be fixed";
     else if (!g.config.nvidiaFloor) fix = L"the fix is switched off in Settings, so it stays off here too";
     else if (!g.testFix) fix = held ? L"taking the refresh floor off..." : L"refresh floor off: VRR follows the frame rate, so the panel may flicker";
+    else if (ScreenWithoutVrr(g.focusedDevice)) fix = L"this screen has no G-SYNC: move the mouse to your G-SYNC screen and start the test again";
     else if (held) fix = L"refresh floor on: " + FloorShortText(g.appliedFloor) + L" while the test has focus";
     else if (g.floorHold.Pending()) fix = L"putting the refresh floor on...";
     else fix = L"no display is in G-SYNC mode, so there is nothing to hold (is G-SYNC switched on?)";
@@ -882,8 +888,7 @@ void OpenInNotepad(const std::wstring& path) {
     ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + path + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
 }
 
-// Runs on either timer: picks up edits to apps.txt and anything no event announced, and
-// drives the engage and release delays.
+// Asks GitHub for the latest release; OnUpdateChecked gets the answer.
 void CheckForUpdate() {
     if (g.updateChecking || g.updateInstalling) return;
     g.updateChecking = true;
@@ -954,6 +959,7 @@ void CheckLfc();
 // The displays changed (mode, G-SYNC switched, monitor connected, driver installed, restarted
 // or updated) or the PC woke up.
 void OnDisplaysChanged() {
+    g.overlayDevice.clear();   // the screens may have been numbered anew
     nvidia::UnloadIfIdle(0);   // a driver that was restarted is best started afresh
     ProbeDrivers(false);
     SurveyDisplays();
@@ -970,7 +976,7 @@ void OnDisplaysChanged() {
     // While a listed program has focus: put the floor on again. A mode change can reset it,
     // a new refresh rate needs a new one, and G-SYNC may just have been switched on.
     if (NvidiaFixOn() && g.floorHold.Engaged()) {
-        if (g.config.FindApp(g.focusedExe) || (g.testWindow && g.focusedWindow == g.testWindow)) NvidiaEngage();
+        if (g.listedNow) NvidiaEngage();
         else NvidiaKeep();
     }
     ui::Refresh();   // the window shows the display's refresh rate
@@ -1004,7 +1010,6 @@ void OnTimer(UINT_PTR id) {
         RetryDrivers();
     }
 }
-
 
 // ---------------------------------------------------------------- NVIDIA: when frame doubling starts
 
@@ -1177,8 +1182,6 @@ void OnLfcDone(int result) {
 
 // ---------------------------------------------------------------- menu
 
-// The submenu for one listed program: how far the refresh rate may drop while it has focus,
-// and taking it off the list. `block` is its place in g.menuPrograms.
 // One of a group of choices; the chosen one gets the round mark of a radio button.
 void AppendChoice(HMENU menu, UINT id, const std::wstring& text, bool chosen) {
     MENUITEMINFOW item = {};
@@ -1191,6 +1194,8 @@ void AppendChoice(HMENU menu, UINT id, const std::wstring& text, bool chosen) {
     InsertMenuItemW(menu, (UINT)GetMenuItemCount(menu), TRUE, &item);
 }
 
+// The submenu for one listed program: how far the refresh rate may drop while it has focus,
+// and taking it off the list. `block` is its place in g.menuPrograms.
 HMENU ProgramMenu(size_t block, const core::App& app, bool withHotkey) {
     HMENU menu = CreatePopupMenu();
     UINT base = ID_PROGRAM_BASE + (UINT)block * kProgramIdBlock;
@@ -1575,7 +1580,7 @@ std::wstring Status() {
         std::wstring others;
         for (const nvidia::DisplayInfo& display : g.displays) {
             if (display.id == PanelDisplay().id || !display.vrr) continue;
-            others += (others.empty() ? L"" : L", ") + std::to_wstring(display.modeHz) + L" Hz" + (display.vrr ? L" (G-SYNC)" : L"");
+            others += (others.empty() ? L"" : L", ") + std::to_wstring(display.modeHz) + L" Hz (G-SYNC)";
         }
         if (!others.empty()) text += L"  \x00B7  other screens: " + others;
     }
@@ -1593,19 +1598,15 @@ std::vector<Screen> Screens() {
         if (!display.vrr) continue;   // only screens that can flicker are worth a card
         Screen screen;
         screen.id = display.id;
-        screen.name = MonitorName(display.device);
+        DisplayTarget(display.device, nullptr, &screen.name);
         if (screen.name.empty()) screen.name = L"Screen " + std::to_wstring(number);
         screen.details = std::to_wstring(display.modeHz) + L" Hz, G-SYNC on";
         if (display.ownMinHz) screen.details += L", goes down to " + std::to_wstring(display.ownMinHz) + L" Hz by itself";
-        screen.on = std::find(g.config.screensOff.begin(), g.config.screensOff.end(), (uint64_t)display.id) == g.config.screensOff.end();
-        bool holding = g.floorHold.Engaged() &&
-                       std::find(g.config.nvidiaFloorDisplays.begin(), g.config.nvidiaFloorDisplays.end(), (uint64_t)display.id) !=
-                           g.config.nvidiaFloorDisplays.end();
-        if (holding) {
-            std::wstring name = ui::NameFor(g.focusedExe);
-            screen.now = L"Reducing flicker now: " + (name.empty() ? g.focusedExe : name) + L", " +
+        screen.on = !ScreenIdOff(display.id);
+        // g.fixFor, not the focused program: the floor stays a moment after the game lost focus
+        if (!g.fixFor.empty() && FindDisplay(g.appliedDevice) == &display)
+            screen.now = L"Reducing flicker now: " + NameOrExe(g.fixFor) + L", " +
                          std::to_wstring(FloorHzOn(display, g.appliedFloor)) + L" Hz or more";
-        }
         screens.push_back(screen);
     }
     return screens;
@@ -1633,25 +1634,22 @@ std::vector<core::App> Apps() {
     return g.config.apps;
 }
 
-void Enable(const std::wstring& exe) {
+static void AddToList(const std::wstring& exe, const core::Floor& floor) {
     g.config.ReloadAppsIfChanged();
     if (exe.empty() || g.config.FindApp(exe)) return;
-    core::Floor floor;   // a game keeps VRR above half the full rate, where that changes anything
-    if (::FloorChoices() && FloorUseful(core::FloorMode::Game)) floor.mode = core::FloorMode::Game;
     g.config.apps.push_back({ exe, floor });
     g.config.SaveApps();
     Log(L"added %ls%ls (in the window)", exe.c_str(), floor.mode == core::FloorMode::Game ? L" as a game" : L"");
     UpdateState();
 }
 
-void AddProgram(const std::wstring& exe) {
-    g.config.ReloadAppsIfChanged();
-    if (exe.empty() || g.config.FindApp(exe)) return;
-    g.config.apps.push_back({ exe, core::Floor() });
-    g.config.SaveApps();
-    Log(L"added %ls (in the window)", exe.c_str());
-    UpdateState();
+void Enable(const std::wstring& exe) {
+    core::Floor floor;   // a game keeps VRR above half the full rate, where that changes anything
+    if (::FloorChoices() && FloorUseful(core::FloorMode::Game)) floor.mode = core::FloorMode::Game;
+    AddToList(exe, floor);
 }
+
+void AddProgram(const std::wstring& exe) { AddToList(exe, core::Floor()); }
 
 void Disable(const std::wstring& exe) {
     g.config.ReloadAppsIfChanged();
@@ -1746,12 +1744,15 @@ void SetOverlay(bool on) {
     UpdateState();
     ui::Refresh();
 }
+const wchar_t* const kPermissionCommand = L"Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME";
+std::wstring OverlayCommand() {
+    return g.config.overlay && g.lastVsyncState == vsync::State::NoPermission ? kPermissionCommand : L"";
+}
 std::wstring OverlayNote() {
     if (!g.config.overlay) return L"";
     if (g.lastVsyncState == vsync::State::NoPermission)
-        return L"Windows does not let Flickerless read the refresh rate yet, so the overlay says \"no permission\". To allow it, "
-               L"run this once in PowerShell as administrator, then sign out and in again: "
-               L"Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME";
+        return std::wstring(L"Windows does not let Flickerless read the refresh rate yet, so the overlay says \"no permission\". To "
+                            L"allow it, run this once in PowerShell as administrator, then sign out and in again: ") + kPermissionCommand;
     if (g.lastVsyncState == vsync::State::Failed) return L"The live refresh rate could not be read on this PC; see the log.";
     return L"";
 }
@@ -1766,8 +1767,7 @@ void StartFlickerTest() { ::StartFlickerTest(); }
 void EditList() { OpenInNotepad(g.config.appsPath); }
 
 void OpenConfigFolder() {
-    std::wstring folder = g.config.iniPath.substr(0, g.config.iniPath.find_last_of(L'\\'));
-    ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    ShellExecuteW(nullptr, L"open", g.config.dirPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 }  // namespace host

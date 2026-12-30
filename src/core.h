@@ -232,6 +232,46 @@ inline std::wstring FormatIni(const std::wstring& section, const std::vector<std
     return text;
 }
 
+struct IniEntry { std::wstring section, key, value; };   // section in lower case
+
+// Reads such a file. (Not with GetPrivateProfileString: that takes a file without a byte
+// order mark to be in the Windows code page, and this one is UTF-8.)
+inline std::vector<IniEntry> ParseIni(const std::wstring& text) {
+    auto lower = [](std::wstring s) {
+        for (wchar_t& c : s) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c + 32);
+        return s;
+    };
+    std::vector<IniEntry> entries;
+    std::wstring section;
+    for (size_t pos = 0; pos <= text.size();) {
+        size_t end = text.find(L'\n', pos);
+        if (end == std::wstring::npos) end = text.size();
+        std::wstring line = Trim(text.substr(pos, end - pos));
+        pos = end + 1;
+        if (line.empty() || line[0] == L';' || line[0] == L'#') continue;
+        if (line[0] == L'[') {
+            size_t close = line.find(L']');
+            section = lower(Trim(line.substr(1, close == std::wstring::npos ? close : close - 1)));
+            continue;
+        }
+        size_t equals = line.find(L'=');
+        if (equals == std::wstring::npos) continue;
+        entries.push_back({ section, Trim(line.substr(0, equals)), Trim(line.substr(equals + 1)) });
+    }
+    return entries;
+}
+
+// The first value of that key (in any case) in that section (in lower case), or null.
+inline const std::wstring* IniValue(const std::vector<IniEntry>& entries, const std::wstring& section, const std::wstring& key) {
+    auto same = [](const std::wstring& a, const std::wstring& b) {
+        auto low = [](wchar_t c) { return c >= L'A' && c <= L'Z' ? (wchar_t)(c + 32) : c; };
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [&](wchar_t x, wchar_t y) { return low(x) == low(y); });
+    };
+    for (const IniEntry& entry : entries)
+        if (entry.section == section && same(entry.key, key)) return &entry.value;
+    return nullptr;
+}
+
 // The value noted for `key` in `pairs`, 0 if there is none.
 inline uint64_t PairValue(const Pairs& pairs, uint64_t key) {
     for (const auto& pair : pairs)

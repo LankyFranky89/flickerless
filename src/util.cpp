@@ -2,6 +2,7 @@
 #include <tlhelp32.h>
 #include <cstdarg>
 #include <cstdio>
+#include <vector>
 
 std::wstring Lower(std::wstring s) {
     if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size());
@@ -15,10 +16,19 @@ static std::string ToUtf8(const std::wstring& wide) {
     return utf8;
 }
 
-static std::wstring FromUtf8(const std::string& utf8) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), (int)utf8.size(), nullptr, 0);
+// UTF-8, or the Windows code page for a file that is not valid UTF-8 (settings.ini from
+// Flickerless 1.1.0 and before, or a list saved as "ANSI").
+static std::wstring FromBytes(const std::string& bytes) {
+    UINT page = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    int n = MultiByteToWideChar(page, flags, bytes.data(), (int)bytes.size(), nullptr, 0);
+    if (!n && !bytes.empty()) {
+        page = CP_ACP;
+        flags = 0;
+        n = MultiByteToWideChar(page, flags, bytes.data(), (int)bytes.size(), nullptr, 0);
+    }
     std::wstring wide(n, L'\0');
-    if (n) MultiByteToWideChar(CP_UTF8, 0, utf8.data(), (int)utf8.size(), &wide[0], n);
+    if (n) MultiByteToWideChar(page, flags, bytes.data(), (int)bytes.size(), &wide[0], n);
     return wide;
 }
 
@@ -33,7 +43,7 @@ bool ReadTextFile(const std::wstring& path, std::wstring& text) {
     while (ReadFile(file, chunk, sizeof(chunk), &got, nullptr) && got) bytes.append(chunk, got);
     CloseHandle(file);
     if (bytes.compare(0, 3, "\xEF\xBB\xBF") == 0) bytes.erase(0, 3);
-    text = FromUtf8(bytes);
+    text = FromBytes(bytes);
     return true;
 }
 
@@ -165,4 +175,40 @@ std::wstring MonitorDevice(HWND window) {
     info.cbSize = sizeof(info);
     if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info)) return L"";
     return info.szDevice;
+}
+
+bool DisplayTarget(const std::wstring& device, uint32_t* target, std::wstring* name) {
+    UINT32 paths = 0, modes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS || !paths) return false;
+    std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
+    std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, path.data(), &modes, mode.data(), nullptr) != ERROR_SUCCESS) return false;
+    for (UINT32 i = 0; i < paths; i++) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof(source);
+        source.header.adapterId = path[i].sourceInfo.adapterId;
+        source.header.id = path[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) continue;
+        if (lstrcmpiW(source.viewGdiDeviceName, device.c_str()) != 0) continue;
+        if (target) *target = path[i].targetInfo.id;
+        if (name) {
+            DISPLAYCONFIG_TARGET_DEVICE_NAME monitor = {};
+            monitor.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            monitor.header.size = sizeof(monitor);
+            monitor.header.adapterId = path[i].targetInfo.adapterId;
+            monitor.header.id = path[i].targetInfo.id;
+            *name = DisplayConfigGetDeviceInfo(&monitor.header) == ERROR_SUCCESS ? monitor.monitorFriendlyDeviceName : L"";
+        }
+        return true;
+    }
+    return false;
+}
+
+UINT MonitorDpi(HMONITOR monitor) {
+    typedef HRESULT(WINAPI * GetDpi)(HMONITOR, int, UINT*, UINT*);
+    static HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static GetDpi getDpi = shcore ? (GetDpi)(void*)GetProcAddress(shcore, "GetDpiForMonitor") : nullptr;
+    UINT x = 96, y = 96;
+    return getDpi && SUCCEEDED(getDpi(monitor, 0, &x, &y)) && x ? x : 96;
 }

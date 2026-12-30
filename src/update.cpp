@@ -20,12 +20,6 @@ std::wstring Env(const wchar_t* name) {
 }
 #endif
 
-std::wstring SelfPath() {
-    wchar_t path[MAX_PATH * 2] = L"";
-    GetModuleFileNameW(nullptr, path, MAX_PATH * 2);
-    return path;
-}
-
 // GET over HTTPS, following redirects (GitHub's downloads redirect to its file host).
 // At most `limit` bytes. False on any error or a status other than 200.
 bool HttpGet(const std::wstring& url, std::string* body, size_t limit, std::wstring* error) {
@@ -205,7 +199,7 @@ DWORD WINAPI InstallThread(LPVOID parameter) {
     }
 
     // The running exe can be renamed but not overwritten: new file next to it, then swap.
-    std::wstring self = SelfPath();
+    std::wstring self = ExePath();
     std::wstring folder = self.substr(0, self.find_last_of(L'\\') + 1);
     std::wstring fresh = folder + L"Flickerless.new.exe", old = folder + L"Flickerless.old.exe";
     if (!WriteFileBytes(fresh, bytes)) {
@@ -269,7 +263,7 @@ void FinishUpdate(const wchar_t* commandLine) {
         WaitForSingleObject(old, 15000);
         CloseHandle(old);
     }
-    std::wstring self = SelfPath();
+    std::wstring self = ExePath();
     std::wstring previous = self.substr(0, self.find_last_of(L'\\') + 1) + L"Flickerless.old.exe";
     for (int i = 0; i < 20 && GetFileAttributesW(previous.c_str()) != INVALID_FILE_ATTRIBUTES; i++) {
         if (DeleteFileW(previous.c_str())) break;

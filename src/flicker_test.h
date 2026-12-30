@@ -23,7 +23,6 @@ enum Code : WPARAM {
 
 // Starts the test, unless one is running. `app` gets the messages above.
 void Start(HINSTANCE instance, HWND app);
-bool Running();
 void Stop();   // asks a running test to end
 
 // What the app is doing for the test, shown in it. Safe to call from any thread.

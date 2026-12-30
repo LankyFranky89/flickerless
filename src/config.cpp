@@ -27,12 +27,16 @@ void Config::InitPaths() {
 }
 
 void Config::LoadSettings() {
-    const wchar_t* ini = iniPath.c_str();
-    auto number = [ini](const wchar_t* key, int fallback) { return (int)GetPrivateProfileIntW(kSection, key, fallback, ini); };
-    auto text = [ini](const wchar_t* key) {
-        std::vector<wchar_t> value(16384, L'\0');   // room for many added games
-        GetPrivateProfileStringW(kSection, key, L"", value.data(), (DWORD)value.size(), ini);
-        return std::wstring(value.data());
+    std::wstring file;
+    ReadTextFile(iniPath, file);
+    const std::vector<core::IniEntry> ini = core::ParseIni(file);
+    auto text = [&ini](const wchar_t* key) {
+        const std::wstring* value = core::IniValue(ini, kSection, key);
+        return value ? *value : std::wstring();
+    };
+    auto number = [&text](const wchar_t* key, int fallback) {
+        std::wstring value = text(key);
+        return value.empty() ? fallback : _wtoi(value.c_str());
     };
     nvidiaFloor = number(L"nvidiaFloor", 1) != 0;
     nvidiaFloorDisplays = core::ParseIds(text(L"nvidiaFloorHeld"));
@@ -51,18 +55,8 @@ void Config::LoadSettings() {
     autoUpdate = number(L"autoUpdate", 1) != 0;
     updateAnnounced = text(L"updateAnnounced");
     gameNames.clear();
-    {
-        // [names]: one "folder=name" line per renamed game
-        std::vector<wchar_t> section(32768, L'\0');
-        DWORD length = GetPrivateProfileSectionW(L"names", section.data(), (DWORD)section.size(), ini);
-        for (const wchar_t* line = section.data(); line < section.data() + length && *line; line += wcslen(line) + 1) {
-            std::wstring entry = line;
-            size_t equals = entry.find(L'=');
-            if (equals == std::wstring::npos) continue;
-            std::wstring folder = Lower(core::Trim(entry.substr(0, equals))), name = core::Trim(entry.substr(equals + 1));
-            if (!folder.empty() && !name.empty()) gameNames[folder] = name;
-        }
-    }
+    for (const core::IniEntry& entry : ini)   // [names]: one "folder=name" line per renamed game
+        if (entry.section == L"names" && !entry.key.empty() && !entry.value.empty()) gameNames[Lower(entry.key)] = entry.value;
     gameExes.clear();
     {
         // one exe after another, separated by '|', which no path can contain
@@ -131,14 +125,15 @@ void Config::SaveSettings() const {
 
 void Config::LoadApps() {
     std::wstring text;
-    if (!ReadTextFile(appsPath, text)) {
+    unsigned long long stamp = FileWriteTime(appsPath);
+    if (ReadTextFile(appsPath, text)) {
+        appsStamp_ = stamp;
+        apps = core::ParseAppList(text, Lower);
+    } else if (!stamp) {   // no list yet: the default one
         apps.clear();
         for (const wchar_t* exe : kDefaultApps) apps.push_back({ exe, {} });   // desktop programs: steady
         SaveApps();
-        return;
-    }
-    appsStamp_ = FileWriteTime(appsPath);
-    apps = core::ParseAppList(text, Lower);
+    }   // else it is there but cannot be read just now: ReloadAppsIfChanged tries again
 }
 
 void Config::SaveApps() {
@@ -147,9 +142,12 @@ void Config::SaveApps() {
 }
 
 bool Config::ReloadAppsIfChanged() {
-    if (FileWriteTime(appsPath) == appsStamp_) return false;
+    // Missing for a moment is how some editors save (delete, then rename): the list in use
+    // stays, and is not replaced by the default one.
+    unsigned long long stamp = FileWriteTime(appsPath);
+    if (!stamp || stamp == appsStamp_) return false;
     LoadApps();
-    return true;
+    return appsStamp_ == stamp;
 }
 
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";

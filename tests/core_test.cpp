@@ -269,6 +269,16 @@ int main() {
         CHECK(!FrameSplitUndo(L"zz", &v));
     }
 
+    {   // reading an ini, the counterpart of FormatIni
+        auto ini = ParseIni(L"; note\r\n[Settings]\r\nhotkey = Ctrl+Alt+V\r\nempty=\r\nhotkey=second\r\nno equals sign\r\n[names]\nc:\\bl\u00e5b\u00e6r=Bl\u00e5 = b\u00e6r");
+        CHECK(IniValue(ini, L"settings", L"HotKey") && *IniValue(ini, L"settings", L"HotKey") == L"Ctrl+Alt+V");   // first one, any case
+        CHECK(IniValue(ini, L"settings", L"empty") && IniValue(ini, L"settings", L"empty")->empty());
+        CHECK(!IniValue(ini, L"names", L"hotkey") && !IniValue(ini, L"settings", L"missing"));
+        CHECK(ini.back().section == L"names" && ini.back().key == L"c:\\bl\u00e5b\u00e6r" && ini.back().value == L"Bl\u00e5 = b\u00e6r");
+        CHECK(ParseIni(L"").empty() && ParseIni(L"[broken").empty());
+        auto back = ParseIni(FormatIni(L"settings", { { L"a", L"1" }, { L"b", L"x|y" } }));
+        CHECK(back.size() == 2 && *IniValue(back, L"settings", L"b") == L"x|y");
+    }
     {   // the overlay's live refresh rate from vsync times (ticks of 1 MHz here)
         const int64_t f = 1000000, window = 500000;
         std::vector<int64_t> t;

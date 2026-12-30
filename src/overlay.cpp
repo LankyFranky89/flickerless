@@ -48,11 +48,7 @@ void Corner(const std::wstring& device, POINT* at, double* scale) {
     mode.dmSize = sizeof(mode);
     if (EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &mode)) *at = { mode.dmPosition.x, mode.dmPosition.y };
     HMONITOR monitor = MonitorFromPoint({ at->x + 1, at->y + 1 }, MONITOR_DEFAULTTOPRIMARY);
-    // GetDpiForMonitor is in shcore.dll from Windows 8.1 on; loaded when it is there
-    typedef HRESULT(WINAPI * DpiForMonitor)(HMONITOR, int, UINT*, UINT*);
-    static DpiForMonitor dpiFor = (DpiForMonitor)(void*)GetProcAddress(LoadLibraryW(L"shcore.dll"), "GetDpiForMonitor");
-    UINT x = 96, y = 96;
-    if (dpiFor && dpiFor(monitor, 0, &x, &y) == S_OK && x) *scale = x / 96.0;
+    *scale = MonitorDpi(monitor) / 96.0;
 }
 
 void Draw() {

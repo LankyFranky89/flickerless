@@ -1,6 +1,7 @@
 // Small Windows helpers shared by the modules: text files, the log, process lookup.
 #pragma once
 #include <windows.h>
+#include <cstdint>
 #include <string>
 
 std::wstring Lower(std::wstring s);
@@ -24,3 +25,12 @@ std::wstring ExePath();
 std::wstring WindowExePath(HWND window);
 // The device name of the monitor that shows most of the window, e.g. \\.\DISPLAY1; "" for none.
 std::wstring MonitorDevice(HWND window);
+
+// The screen Windows calls `device` (\\.\DISPLAY1), from the display paths: its target id
+// (as the graphics kernel's events name it) and the monitor's own name ("LG ULTRAGEAR", ""
+// if it has none). Either may be null. False if the screen is not in use.
+// Not cheap (it asks the display driver): not for something that runs several times a second.
+bool DisplayTarget(const std::wstring& device, uint32_t* target, std::wstring* name);
+
+// The scaling of a monitor in dots per inch, 96 (100 %) where Windows does not say.
+UINT MonitorDpi(HMONITOR monitor);
