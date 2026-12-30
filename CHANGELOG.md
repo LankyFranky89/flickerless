@@ -17,6 +17,7 @@ From VRR De-Flickerer 1.2.0 (upstream), brought into Flickerless:
 
 Flickerless itself:
 
+- The in-game overlay also shows whether flicker is being reduced: a green dot with the setting in use, or an orange one when it can't be.
 - Settings no longer repeats "Games you added": games are added in the Games tab, and removed there with a right-click.
 - Only screens with G-SYNC are worked on: a game on a TV or a monitor without G-SYNC is left alone (no floor, no notification, no orange dot, no overlay).
 - In-game overlay (Settings, off by default): the screen's live refresh rate in the top left corner while a listed game is in front, read from Windows' own vsync events. It needs to be in the Performance Log Users group once (Settings has the command). Click-through, never takes focus, injects nothing into the game; windowed and borderless full screen only.

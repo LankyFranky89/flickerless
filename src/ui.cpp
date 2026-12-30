@@ -804,7 +804,7 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
     bool needsCommand = !host::OverlayCommand().empty();
     card = SettingCard(p, y, left, right, L"In-game overlay",
                        L"Shows the screen's live refresh rate in the top left corner while a game that is switched on is in "
-                       L"front. Works in windowed and borderless full screen mode, not in exclusive full screen." +
+                       L"front, with a green dot while flicker is reduced and an orange one when it can't be. Works in windowed and borderless full screen mode, not in exclusive full screen." +
                            (overlayNote.empty() ? L"" : L" " + overlayNote),
                        S(needsCommand ? 270 : 110));
     {

@@ -17,6 +17,7 @@ const wchar_t kClass[] = L"FlickerlessOverlay";
 HWND g_window = nullptr;
 ULONG_PTR g_gdiplus = 0;
 std::wstring g_device, g_text, g_note;
+Dot g_dot = Dot::None;
 
 LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == WM_NCHITTEST) return HTTRANSPARENT;   // clicks go through to the game
@@ -71,7 +72,8 @@ void Draw() {
         if (!g_note.empty()) measure.MeasureString(g_note.c_str(), -1, &small, PointF(0, 0), &smallBox);
     }
     REAL pad = S(10);
-    int width = (int)(std::max(bigBox.Width, smallBox.Width) + pad * 2 + 1);
+    REAL dotRoom = g_dot == Dot::None ? 0 : S(18);
+    int width = (int)(std::max(dotRoom + bigBox.Width, smallBox.Width) + pad * 2 + 1);
     int height = (int)(bigBox.Height + (g_note.empty() ? 0 : smallBox.Height) + pad * 1.6f + 1);
 
     BITMAPINFO info = {};
@@ -102,7 +104,12 @@ void Draw() {
         SolidBrush fill(Color(170, 16, 16, 20));
         g.FillPath(&fill, &path);
         SolidBrush text(Color(255, 255, 255, 255)), note(Color(220, 190, 190, 200));
-        g.DrawString(g_text.c_str(), -1, &big, PointF(pad, pad * 0.6f), &text);
+        if (g_dot != Dot::None) {
+            SolidBrush colour(g_dot == Dot::Green ? Color(255, 46, 204, 64) : Color(255, 255, 149, 0));
+            REAL d = S(12);
+            g.FillEllipse(&colour, pad + S(2), pad * 0.6f + (bigBox.Height - d) / 2, d, d);
+        }
+        g.DrawString(g_text.c_str(), -1, &big, PointF(pad + dotRoom, pad * 0.6f), &text);
         if (!g_note.empty()) g.DrawString(g_note.c_str(), -1, &small, PointF(pad, pad * 0.6f + bigBox.Height - S(2)), &note);
     }
     POINT at = { corner.x + (LONG)S(16), corner.y + (LONG)S(16) }, from = { 0, 0 };
@@ -119,10 +126,10 @@ void Draw() {
 
 }  // namespace
 
-void Show(const std::wstring& device, const std::wstring& text, const std::wstring& note) {
+void Show(const std::wstring& device, const std::wstring& text, const std::wstring& note, Dot dot) {
     bool wasVisible = Visible();
     bool moved = device != g_device;
-    if (wasVisible && !moved && text == g_text && note == g_note) {
+    if (wasVisible && !moved && text == g_text && note == g_note && dot == g_dot) {
         SetWindowPos(g_window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return;
     }
@@ -130,7 +137,12 @@ void Show(const std::wstring& device, const std::wstring& text, const std::wstri
     g_device = device;
     g_text = text;
     g_note = note;
+    bool dotChanged = dot != g_dot;
+    g_dot = dot;
     Draw();
+    if (dotChanged || !wasVisible)
+        Log(L"overlay: %ls%ls%ls", dot == Dot::Green ? L"green dot" : dot == Dot::Orange ? L"orange dot" : L"no dot", note.empty() ? L"" : L", ",
+            note.c_str());
     if (!wasVisible || moved) Log(L"overlay: shown on %ls: %ls", device.c_str(), text.c_str());
 }
 

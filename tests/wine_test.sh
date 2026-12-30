@@ -686,13 +686,14 @@ fi
 if scenario 21; then
 echo "== 21. NVIDIA: a driver that does not answer at first (at logon, or while it restarts)"
 reset; cp "$T/nvapi64.dll" "$SYS32/"
-settings ""; applist flickertest.exe
+settings "overlay=1"; applist flickertest.exe
 printf x > "$VT/nvinitfail.txt"
 start_tray
 check "the driver did not start" has "$LOG" "NvAPI_Initialize returned -1"
 check "so there is no fix for now" has "$LOG" "nvidia 0 ("
 focus flickertest.exe 2
 check "a listed game while the driver does not answer: orange dot" has "$LOG" "tray icon: cannot work now (orange dot)"
+check "and in the overlay" has "$LOG" "overlay: orange dot, not reducing flicker"
 rm -f "$VT/nvinitfail.txt"
 sleep 17   # asked again 10 seconds after the start, on the next 5 second tick
 check "it was asked again later and answers" has "$LOG" "nvidia: the driver answers again"
@@ -775,6 +776,7 @@ settings "overlay=1"; applist flickertest.exe
 tray_with FLICKERLESS_TEST_VSYNC=187
 focus flickertest.exe 3
 check "the overlay showed on the game's screen with the live rate" has "$LOG" "overlay: shown on \\\\.\\DISPLAY1: 187 Hz"
+check "with a green dot and the setting while flicker is reduced" has "$LOG" "overlay: green dot, steady 60 Hz"
 check "the vsync events were read while it showed" has "$LOG" "overlay: reading vsync events (test: 187 Hz)"
 sleep 1.5
 check "and it was hidden when the game lost focus" has "$LOG" "overlay: hidden"

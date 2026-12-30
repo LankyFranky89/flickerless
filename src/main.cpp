@@ -423,8 +423,10 @@ std::wstring NameOrExe(const std::wstring& exe) {
     return name.empty() ? exe : name;
 }
 
+std::wstring FloorShortText(const core::Floor& floor);
+
 // The overlay: shown while a listed game (or the flicker test) is in front and the overlay is
-// switched on, with that screen's live refresh rate. The vsync events are only read while it
+// switched on, with that screen's live refresh rate and whether flicker is reduced. The vsync events are only read while it
 // shows.
 void UpdateOverlay(bool show) {
     show = show && g.config.overlay && !g.focusedDevice.empty();
@@ -441,7 +443,16 @@ void UpdateOverlay(bool show) {
         g.lastVsyncState = vsync::Current();
         if (g.lastVsyncState != vsync::State::Running) ui::Refresh();   // Settings says why
     }
+    // the same state as the tray icon, which Windows may hide, with the setting in use
+    overlay::Dot dot = overlay::Dot::None;
     std::wstring text, note;
+    if (g_trayState == TrayState::Active) {
+        dot = overlay::Dot::Green;
+        if (g.floorHold.Engaged()) note = FloorShortText(g.appliedFloor);
+    } else if (g_trayState == TrayState::Warning) {
+        dot = overlay::Dot::Orange;
+        note = L"not reducing flicker";
+    }
     switch (vsync::Current()) {
     case vsync::State::Running: {
         if (g.overlayDevice != g.focusedDevice)
@@ -451,15 +462,15 @@ void UpdateOverlay(bool show) {
     }
     case vsync::State::NoPermission:
         text = L"-- Hz";
-        note = L"no permission: see Flickerless settings";
+        note += (note.empty() ? L"" : L" \x00B7 ") + std::wstring(L"no permission for Hz: see Settings");
         break;
     default:
         text = L"-- Hz";
-        note = L"refresh rate unavailable";
+        note += (note.empty() ? L"" : L" \x00B7 ") + std::wstring(L"Hz unavailable");
         break;
     }
     bool was = overlay::Visible();
-    overlay::Show(g.focusedDevice, text, note);
+    overlay::Show(g.focusedDevice, text, note, dot);
     if (!was) SetTimer(g.window, kOverlayTimerId, kOverlayEveryMs, nullptr);
 }
 
