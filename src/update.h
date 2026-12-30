@@ -16,7 +16,8 @@
 
 namespace update {
 
-const UINT WM_UPDATE_CHECKED = WM_APP + 6;     // lParam: Release* (null if the check failed); the receiver deletes it
+enum class CheckResult { NoAnswer, NoRelease, Found };   // GitHub not reached; it has no release to install; it has one
+const UINT WM_UPDATE_CHECKED = WM_APP + 6;     // wParam: CheckResult; lParam: Release* (null unless Found); the receiver deletes it
 const UINT WM_UPDATE_INSTALLED = WM_APP + 7;   // wParam: 1 if the new version was started; lParam: std::wstring* message
 
 void Check(HWND notify);

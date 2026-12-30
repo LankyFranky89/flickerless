@@ -897,10 +897,12 @@ void CheckForUpdate() {
     ui::Refresh();
 }
 
-void OnUpdateChecked(update::Release* found) {
+void OnUpdateChecked(update::CheckResult result, update::Release* found) {
     g.updateChecking = false;
     if (!found) {
-        g.updateNote = L"Could not reach GitHub to look for a new version. See the log.";
+        g.updateNote = result == update::CheckResult::NoRelease ? L"No release has been published on GitHub yet."
+                                                                 : L"Could not reach GitHub to look for a new version. See the log.";
+        Log(L"update: %ls", g.updateNote.c_str());
     } else if (update::Newer(found->version, update::kVersion)) {
         g.newer = *found;
         std::wstring version = update::ParseVersion(found->version).empty() ? found->version : found->version.substr(found->version[0] == L'v' ? 1 : 0);
@@ -1353,7 +1355,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         ui::Open(g.instance);
         return 0;
     case update::WM_UPDATE_CHECKED:
-        OnUpdateChecked((update::Release*)lParam);
+        OnUpdateChecked((update::CheckResult)wParam, (update::Release*)lParam);
         return 0;
     case update::WM_UPDATE_INSTALLED:
         OnUpdateInstalled(wParam != 0, (std::wstring*)lParam);

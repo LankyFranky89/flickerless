@@ -22,7 +22,7 @@ std::wstring Env(const wchar_t* name) {
 
 // GET over HTTPS, following redirects (GitHub's downloads redirect to its file host).
 // At most `limit` bytes. False on any error or a status other than 200.
-bool HttpGet(const std::wstring& url, std::string* body, size_t limit, std::wstring* error) {
+bool HttpGet(const std::wstring& url, std::string* body, size_t limit, std::wstring* error, DWORD* answered = nullptr) {
     URL_COMPONENTSW parts = {};
     parts.dwStructSize = sizeof parts;
     wchar_t host[256] = L"", path[2048] = L"";
@@ -52,6 +52,7 @@ bool HttpGet(const std::wstring& url, std::string* body, size_t limit, std::wstr
             DWORD status = 0, size = sizeof status;
             WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
                                 WINHTTP_NO_HEADER_INDEX);
+            if (answered) *answered = status;
             if (status == 200) {
                 ok = true;
                 body->clear();
@@ -156,9 +157,12 @@ static std::wstring TestSwitch(const wchar_t* name) {
 DWORD WINAPI CheckThread(LPVOID parameter) {
     HWND notify = (HWND)parameter;
     std::string body;
+    DWORD status = 0;
+    CheckResult result = CheckResult::NoAnswer;
     std::wstring error, fake = TestSwitch(L"FLICKERLESS_TEST_RELEASE");
-    bool ok = fake.empty() ? HttpGet(std::wstring(L"https://api.github.com/repos/") + kRepo + L"/releases/latest", &body, 1 << 20, &error)
+    bool ok = fake.empty() ? HttpGet(std::wstring(L"https://api.github.com/repos/") + kRepo + L"/releases/latest", &body, 1 << 20, &error, &status)
                            : ReadFileBytes(fake, &body);
+    if (fake == L"none") status = 404;
     Release* release = nullptr;
     if (ok) {
         int length = MultiByteToWideChar(CP_UTF8, 0, body.data(), (int)body.size(), nullptr, 0);
@@ -169,14 +173,17 @@ DWORD WINAPI CheckThread(LPVOID parameter) {
             Log(L"update: the latest release has no Flickerless.exe to install");
             delete release;
             release = nullptr;
+            result = CheckResult::NoRelease;
         } else {
+            result = CheckResult::Found;
             Log(L"update: latest release %ls, this is %ls%ls", release->version.c_str(), kVersion,
                 Newer(release->version, kVersion) ? L": newer" : L"");
         }
     } else {
+        if (status == 404) result = CheckResult::NoRelease;
         Log(L"update: could not check: %ls", error.c_str());
     }
-    if (!PostMessageW(notify, WM_UPDATE_CHECKED, 0, (LPARAM)release)) delete release;
+    if (!PostMessageW(notify, WM_UPDATE_CHECKED, (WPARAM)result, (LPARAM)release)) delete release;
     return 0;
 }
 

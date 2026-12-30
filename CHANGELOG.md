@@ -17,6 +17,7 @@ From VRR De-Flickerer 1.2.0 (upstream), brought into Flickerless:
 
 Flickerless itself:
 
+- Settings no longer repeats "Games you added": games are added in the Games tab, and removed there with a right-click.
 - Only screens with G-SYNC are worked on: a game on a TV or a monitor without G-SYNC is left alone (no floor, no notification, no orange dot, no overlay).
 - In-game overlay (Settings, off by default): the screen's live refresh rate in the top left corner while a listed game is in front, read from Windows' own vsync events. It needs to be in the Performance Log Users group once (Settings has the command). Click-through, never takes focus, injects nothing into the game; windowed and borderless full screen only.
 - New Monitors tab: your G-SYNC screens (screens without G-SYNC, such as a TV, are left out), with their refresh rate, what Flickerless is doing on each right now, and a switch to turn flicker reduction off for a screen.
@@ -26,6 +27,7 @@ Flickerless itself:
 
 Fixed in a code review:
 
+- "Check now" said GitHub could not be reached when there was simply no release yet.
 - Letters outside ASCII (such as æ, ø and å) in game names and paths were garbled each time the settings were saved, so an added game in such a folder was lost.
 - An editor that saves apps.txt by deleting and renaming it could get the whole list replaced by the default one (on Linux: emptied).
 - A game stayed "left alone" if G-SYNC came on, or the driver finished starting, without Windows announcing a display change. The screen is now looked at again when the game comes to the front.

@@ -42,7 +42,6 @@ enum Kind {
     HitExeMenu,      // a: game index: which exe is the game's
     HitButton,       // a: Button
     HitRemove,       // a: list index (programs)
-    HitRemoveAdded,  // a: index in the games the user added
     HitThumb,        // the scroll bar's thumb
     HitRow,          // a: game index: the rest of a game's row (right-click: its menu)
     HitName,         // a: game index: its name (double-click: rename)
@@ -832,20 +831,6 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
                        S(190));
     DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Open settings folder", nullptr, false, HitButton, BtnOpenFolder);
 
-    std::vector<std::wstring> added = host::AddedGames();
-    card = SettingCard(p, y, left, right, L"Games you added",
-                       L"Games no launcher knows about, such as WoW Forever: pick the game's exe and it is listed under Games.",
-                       S(150));
-    DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Add game", kAdd(), false, HitButton, BtnAddGame);
-    for (size_t i = 0; i < added.size(); i++) {
-        RECT row = { left, y, right, y + S(48) };
-        DrawCard(p, row);
-        int cy = (row.top + row.bottom) / 2;
-        int edge = DrawButton(p, row.right - S(16), cy, L"Remove", kDelete(), false, HitRemoveAdded, (int)i, 0, 28);
-        p.Text(added[i], { row.left + S(16), row.top, edge - S(16), row.bottom }, s.body, s.t.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-        y += S(52);
-    }
-
     host::UpdateInfo updates = host::Updates();
     std::wstring updateText = L"Version " + updates.current + L". While switched on, looks on GitHub once a day for a new "
                               L"version and tells you; nothing is installed until you choose Update." +
@@ -1142,11 +1127,6 @@ void OnClick(const Hit& hit) {
         if (hit.a < (int)others.size()) host::Disable(others[hit.a].exe);
         break;
     }
-    case HitRemoveAdded: {
-        std::vector<std::wstring> added = host::AddedGames();
-        if (hit.a < (int)added.size()) RemoveAdded(added[hit.a]);
-        break;
-    }
     case HitButton:
         switch (hit.a) {
         case BtnRescan: StartScan(); break;
@@ -1169,8 +1149,7 @@ void OnClick(const Hit& hit) {
 const Hit* HitAt(POINT pt) {
     for (auto it = s.hits.rbegin(); it != s.hits.rend(); ++it) {
         bool inList = it->kind == HitToggle || it->kind == HitPill || it->kind == HitExeMenu || it->kind == HitRemove ||
-                      it->kind == HitRow || it->kind == HitName ||
-                      it->kind == HitRemoveAdded || (it->kind == HitButton && s.tab == TabSettings);
+                      it->kind == HitRow || it->kind == HitName || (it->kind == HitButton && s.tab == TabSettings);
         if (inList && (pt.y < s.listArea.top || pt.y > s.listArea.bottom)) continue;   // scrolled out of view
         if (PtInRect(&it->r, pt)) return &*it;
     }

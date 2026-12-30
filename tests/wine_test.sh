@@ -827,6 +827,15 @@ check "G-SYNC on since: the game gets the floor the next time it is in front" ha
 stop_tray
 fi
 
+if scenario 27; then
+echo "== 27. Updates: a repository without a release is not \"no connection\""
+reset; settings ""; applist flickertest.exe
+tray_with FLICKERLESS_TEST_RELEASE=none
+sleep 22   # the first check comes 20 seconds after the start
+check "it says that there is no release yet" has "$LOG" "update: No release has been published on GitHub yet."
+stop_tray
+fi
+
 kill_wine
 echo
 if [ $FAILED -eq 0 ]; then echo "all end-to-end checks passed"; else echo "$FAILED check(s) FAILED (work dir kept: $WORK)"; exit 1; fi
