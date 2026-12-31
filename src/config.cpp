@@ -3,6 +3,8 @@
 #include "config.h"
 #include "core.h"
 #include "util.h"
+#include <algorithm>
+#include <iterator>
 #include <windows.h>
 #include <shlobj.h>
 
@@ -24,6 +26,24 @@ void Config::InitPaths() {
     appsPath = dir + L"\\apps.txt";
     iniPath = dir + L"\\settings.ini";
     logPath = dir + L"\\log.txt";
+}
+
+// Lists of paths or exe names in one setting, separated by '|', which no path can contain.
+static std::vector<std::wstring> SplitList(const std::wstring& all) {
+    std::vector<std::wstring> items;
+    for (size_t pos = 0; pos <= all.size();) {
+        size_t end = all.find(L'|', pos);
+        if (end == std::wstring::npos) end = all.size();
+        std::wstring item = core::Trim(all.substr(pos, end - pos));
+        if (!item.empty()) items.push_back(item);
+        pos = end + 1;
+    }
+    return items;
+}
+static std::wstring JoinList(const std::vector<std::wstring>& items) {
+    std::wstring all;
+    for (const std::wstring& item : items) all += (all.empty() ? L"" : L"|") + item;
+    return all;
 }
 
 void Config::LoadSettings() {
@@ -51,25 +71,14 @@ void Config::LoadSettings() {
     welcomed = number(L"welcomed", 0) != 0;
     experimental = number(L"experimental", 0) != 0;
     notifyFix = number(L"notifyFix", 1) != 0;
-    overlay = number(L"overlay", 0) != 0;
+    overlayForAll_ = number(L"overlay", 0) != 0;
     autoUpdate = number(L"autoUpdate", 1) != 0;
     updateAnnounced = text(L"updateAnnounced");
     gameNames.clear();
     for (const core::IniEntry& entry : ini)   // [names]: one "folder=name" line per renamed game
         if (entry.section == L"names" && !entry.key.empty() && !entry.value.empty()) gameNames[Lower(entry.key)] = entry.value;
-    gameExes.clear();
-    {
-        // one exe after another, separated by '|', which no path can contain
-        std::wstring all = text(L"gameExes");
-        size_t pos = 0;
-        while (pos <= all.size()) {
-            size_t end = all.find(L'|', pos);
-            if (end == std::wstring::npos) end = all.size();
-            std::wstring folder = core::Trim(all.substr(pos, end - pos));
-            if (!folder.empty()) gameExes.push_back(folder);
-            pos = end + 1;
-        }
-    }
+    gameExes = SplitList(text(L"gameExes"));
+    overlayExes = SplitList(Lower(text(L"overlayExes")));
     std::wstring keys = text(L"hotkey");
     hotkeyInFile = !keys.empty();
     if (!hotkeyInFile) keys = kDefaultHotkey;
@@ -84,8 +93,6 @@ void Config::LoadSettings() {
 // crash can never leave half a file. (From VRR De-Flickerer 1.2.0; here with Flickerless's
 // own keys and the [names] section of the names given to games.)
 void Config::SaveSettings() const {
-    std::wstring exes;
-    for (const std::wstring& exe : gameExes) exes += (exes.empty() ? L"" : L"|") + exe;
     std::vector<std::pair<std::wstring, std::wstring>> entries = {
         { L"nvidiaFloor", nvidiaFloor ? L"1" : L"0" },
         { L"nvidiaFloorHeld", core::FormatIds(nvidiaFloorDisplays) },
@@ -99,10 +106,10 @@ void Config::SaveSettings() const {
         { L"lfcNoticed", lfcNoticed },
         { L"welcomed", welcomed ? L"1" : L"0" },
         { L"notifyFix", notifyFix ? L"1" : L"0" },
-        { L"overlay", overlay ? L"1" : L"0" },
+        { L"overlayExes", JoinList(overlayExes) },
         { L"autoUpdate", autoUpdate ? L"1" : L"0" },
         { L"updateAnnounced", updateAnnounced },
-        { L"gameExes", exes },
+        { L"gameExes", JoinList(gameExes) },
         { L"hotkey", core::FormatHotkey(hotkey) },
     };
     if (experimental) entries.push_back({ L"experimental", L"1" });
@@ -134,6 +141,17 @@ void Config::LoadApps() {
         for (const wchar_t* exe : kDefaultApps) apps.push_back({ exe, {} });   // desktop programs: steady
         SaveApps();
     }   // else it is there but cannot be read just now: ReloadAppsIfChanged tries again
+}
+
+void Config::MoveOldOverlaySetting() {
+    if (!overlayForAll_) return;
+    overlayForAll_ = false;
+    for (const core::App& app : apps) {   // not for the browsers and such of the default list
+        bool preset = std::any_of(std::begin(kDefaultApps), std::end(kDefaultApps), [&](const wchar_t* exe) { return app.exe == exe; });
+        if (!preset && std::find(overlayExes.begin(), overlayExes.end(), app.exe) == overlayExes.end()) overlayExes.push_back(app.exe);
+    }
+    SaveSettings();
+    Log(L"settings: the overlay is now switched per game; on for %d", (int)overlayExes.size());
 }
 
 void Config::SaveApps() {

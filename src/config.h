@@ -30,7 +30,7 @@ struct Config {
     bool welcomed = false;               // first-run note was shown
     bool autoUpdate = true;              // look for a new version on GitHub once a day
     std::wstring updateAnnounced;        // the newest version a notification was shown for
-    bool overlay = false;                // the in-game overlay with the live refresh rate
+    std::vector<std::wstring> overlayExes;   // programs the in-game overlay shows for (exe names, lower case)
     bool notifyFix = true;               // a notification when the fix starts or stops for a program
     bool experimental = false;           // "experimental=1": show the fixes not yet tested on real hardware
                                          // (AMD FreeSync switch, NVIDIA frame doubling setting). Off by default.
@@ -45,12 +45,14 @@ struct Config {
     void LoadSettings();
     void SaveSettings() const;           // writes the file only if something changed
     void LoadApps();                     // writes the default list on first run
+    void MoveOldOverlaySetting();        // after both: overlay=1 (one switch for all) becomes the listed games
     void SaveApps();
     bool ReloadAppsIfChanged();          // true if apps.txt was edited since the last load or save
     const core::App* FindApp(const std::wstring& exe) const { return core::FindApp(apps, exe); }
 
 private:
     unsigned long long appsStamp_ = 0;
+    bool overlayForAll_ = false;           // settings.ini still had overlay=1
     mutable std::wstring savedSettings_;   // what settings.ini was last written with
 };
 

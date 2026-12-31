@@ -37,7 +37,7 @@ enum Tab { TabGames, TabPrograms, TabMonitors, TabSettings, TabCount };
 enum Kind {
     HitNone,
     HitTab,          // a: tab
-    HitToggle,       // a: game index (b 0), a setting (b 1), or a screen (b 2)
+    HitToggle,       // a: game index (b 0), a setting (b 1), a screen (b 2), or the overlay of a game (b 3) or program (b 4)
     HitPill,         // a: game index (b 0) or list index (b 1): how far the rate may drop
     HitExeMenu,      // a: game index: which exe is the game's
     HitButton,       // a: Button
@@ -47,7 +47,7 @@ enum Kind {
     HitName,         // a: game index: its name (double-click: rename)
 };
 enum Button { BtnRescan, BtnAddGame, BtnAddProgram, BtnEditList, BtnOpenLog, BtnOpenFolder, BtnFlickerTest, BtnCheckUpdate, BtnInstallUpdate, BtnCopyCommand };
-enum Setting { SettingFix, SettingAutostart, SettingNotify, SettingAutoUpdate, SettingOverlay };
+enum Setting { SettingFix, SettingAutostart, SettingNotify, SettingAutoUpdate };
 
 struct Hit {
     RECT r;
@@ -352,7 +352,7 @@ bool Hovered(Kind kind, int a, int b = 0) { return Same(s.hover, kind, a, b); }
 void AddHit(const RECT& r, Kind kind, int a, int b = 0) { s.hits.push_back({ r, kind, a, b }); }
 
 // A Windows 11 toggle switch with "On" or "Off" to its left. Returns the left edge used.
-int DrawToggle(Painter& p, int right, int centerY, bool on, bool enabled, Kind kind, int a, int b) {
+int DrawToggle(Painter& p, int right, int centerY, bool on, bool enabled, Kind kind, int a, int b, const wchar_t* name = nullptr) {
     int w = S(40), h = S(20);
     RECT r = { right - w, centerY - h / 2, right, centerY + h / 2 };
     bool hot = enabled && Hovered(kind, a, b);
@@ -372,8 +372,9 @@ int DrawToggle(Painter& p, int right, int centerY, bool on, bool enabled, Kind k
     REAL cx = on ? (REAL)(r.right - h / 2) : (REAL)(r.left + h / 2);
     SolidBrush knobBrush(C(on ? s.t.onAccent : s.t.toggleOffKnob, alpha));
     p.g.FillEllipse(&knobBrush, cx - knob, (REAL)centerY - knob, knob * 2, knob * 2);
-    std::wstring label = on ? L"On" : L"Off";
-    int lw = p.Width(L"Off", s.body);
+    // its state, or, where a row has more than one, what it switches
+    std::wstring label = name ? name : on ? L"On" : L"Off";
+    int lw = p.Width(name ? name : L"Off", s.body);
     RECT lr = { r.left - S(12) - lw, r.top - S(4), r.left - S(12), r.bottom + S(4) };
     p.Text(label, lr, s.body, enabled ? s.t.text : s.t.text3, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     RECT hit = { lr.left - S(4), r.top - S(6), r.right + S(4), r.bottom + S(6) };
@@ -414,6 +415,13 @@ void DrawCard(Painter& p, const RECT& r) { p.Box(r, S(6), s.t.card, s.t.dark ? R
 std::wstring ListedExe(const games::Game& game, const std::vector<core::App>& apps) {
     for (const std::wstring& exe : game.exes)
         if (core::FindApp(apps, exe)) return exe;
+    return L"";
+}
+
+// The exe of the game the overlay is switched on for, "" if it is off.
+std::wstring OverlayExe(const games::Game& game) {
+    for (const std::wstring& exe : game.exes)
+        if (host::OverlayOn(exe)) return exe;
     return L"";
 }
 
@@ -592,7 +600,7 @@ void DrawGames(Painter& p, const RECT& client, int top) {
     if (s.games.empty()) summary = s.scanning ? L"Looking for your games..." : L"";
     else {
         summary = std::to_wstring(s.games.size()) + (s.games.size() == 1 ? L" game" : L" games") + L" found, " + std::to_wstring(on) +
-                  L" with the fix on. Switch on the ones that flicker.";
+                  L" with the fix on. Overlay shows the live refresh rate in the game's top left corner.";
         if (!host::FixOn() && host::NvidiaFound()) summary += L"  The fix itself is switched off in Settings.";
     }
     int y = top + S(48);
@@ -626,7 +634,8 @@ void DrawGames(Painter& p, const RECT& client, int top) {
         bool enabled = !listed.empty();
         std::wstring exe = enabled ? listed : ChosenExe(game);
         int cy = (card.top + card.bottom) / 2;
-        int edge = DrawToggle(p, card.right - S(16), cy, enabled, true, HitToggle, (int)i, 0);
+        int edge = DrawToggle(p, card.right - S(16), cy, enabled, true, HitToggle, (int)i, 0, L"Fix");
+        edge = DrawToggle(p, edge - S(16), cy, !OverlayExe(game).empty(), true, HitToggle, (int)i, 3, L"Overlay");
         const core::App* app = enabled ? core::FindApp(apps, listed) : nullptr;
         if (app && canFloor) edge = DrawButton(p, edge - S(16), cy, host::FloorShort(app->floor), nullptr, true, HitPill, (int)i, 0, 28);
         int textRight = edge - S(16);
@@ -713,7 +722,8 @@ void DrawPrograms(Painter& p, const RECT& client, int top) {
         DrawCard(p, card);
         int cy = (card.top + card.bottom) / 2;
         int edge = DrawButton(p, card.right - S(16), cy, L"Remove", kDelete(), false, HitRemove, (int)i, 0, 28);
-        if (canFloor) edge = DrawButton(p, edge - S(8), cy, host::FloorShort(app.floor), nullptr, true, HitPill, (int)i, 1, 28);
+        edge = DrawToggle(p, edge - S(16), cy, host::OverlayOn(app.exe), true, HitToggle, (int)i, 4, L"Overlay");
+        if (canFloor) edge = DrawButton(p, edge - S(16), cy, host::FloorShort(app.floor), nullptr, true, HitPill, (int)i, 1, 28);
         p.Text(app.exe, { card.left + S(16), card.top + S(12), edge - S(16), card.top + S(32) }, s.strong, s.t.text);
         p.Text(canFloor ? L"While it has focus: " + host::FloorShort(app.floor) : L"On the fix list",
                { card.left + S(16), card.top + S(34), edge - S(16), card.top + S(52) }, s.small, s.t.text2);
@@ -800,18 +810,13 @@ void DrawSettings(Painter& p, const RECT& client, int top) {
                        L"A short notification when the fix starts or stops for a game or program.", S(110));
     DrawToggle(p, card.right - S(16), (card.top + card.bottom) / 2, host::NotifyOn(), true, HitToggle, SettingNotify, 1);
 
+    // the overlay is switched in the Games and Programs tabs; here only what it still needs
     std::wstring overlayNote = host::OverlayNote();
-    bool needsCommand = !host::OverlayCommand().empty();
-    card = SettingCard(p, y, left, right, L"In-game overlay",
-                       L"Shows the screen's live refresh rate in the top left corner while a game that is switched on is in "
-                       L"front, with a green dot while flicker is reduced and an orange one when it can't be. Works in windowed and borderless full screen mode, not in exclusive full screen." +
-                           (overlayNote.empty() ? L"" : L" " + overlayNote),
-                       S(needsCommand ? 270 : 110));
-    {
-        int cy = (card.top + card.bottom) / 2;
-        int edge = DrawToggle(p, card.right - S(16), cy, host::OverlayOn(), true, HitToggle, SettingOverlay, 1);
+    if (!overlayNote.empty()) {
+        bool needsCommand = !host::OverlayCommand().empty();
+        card = SettingCard(p, y, left, right, L"In-game overlay", overlayNote, S(needsCommand ? 160 : 16));
         if (needsCommand)
-            DrawButton(p, edge - S(16), cy, L"Copy command", nullptr, false, HitButton, BtnCopyCommand);
+            DrawButton(p, card.right - S(16), (card.top + card.bottom) / 2, L"Copy command", nullptr, false, HitButton, BtnCopyCommand);
     }
 
     card = SettingCard(p, y, left, right, L"Flicker test",
@@ -946,6 +951,11 @@ void ExeMenu(games::Game game, const RECT& under, const std::vector<core::App>& 
     std::wstring exe = game.exes[chosen - 1];
     s.chosenExe[game.folder] = exe;
     if (!listed.empty()) host::SwapExe(listed, exe);
+    std::wstring overlay = OverlayExe(game);
+    if (!overlay.empty()) {   // the overlay follows
+        host::SetOverlay(overlay, false);
+        host::SetOverlay(exe, true);
+    }
 }
 
 std::wstring PickExe(const wchar_t* title) {
@@ -1097,10 +1107,19 @@ void OnClick(const Hit& hit) {
             if (hit.a == SettingAutostart) SetAutostart(!AutostartEnabled());
             if (hit.a == SettingNotify) host::SetNotify(!host::NotifyOn());
             if (hit.a == SettingAutoUpdate) host::SetAutoUpdate(!host::Updates().automatic);
-            if (hit.a == SettingOverlay) host::SetOverlay(!host::OverlayOn());
         } else if (hit.b == 2) {
             std::vector<host::Screen> screens = host::Screens();
             if (hit.a < (int)screens.size()) host::SetScreenOn(screens[hit.a].id, !screens[hit.a].on);
+        } else if (hit.b == 3) {
+            if (hit.a >= (int)s.games.size()) break;
+            const games::Game& game = s.games[hit.a];
+            std::wstring listed = ListedExe(game, apps);
+            if (OverlayExe(game).empty()) host::SetOverlay(listed.empty() ? ChosenExe(game) : listed, true);
+            else
+                for (const std::wstring& exe : game.exes) host::SetOverlay(exe, false);
+        } else if (hit.b == 4) {
+            std::vector<core::App> others = OtherPrograms(apps);
+            if (hit.a < (int)others.size()) host::SetOverlay(others[hit.a].exe, !host::OverlayOn(others[hit.a].exe));
         } else if (hit.a < (int)s.games.size()) {
             const games::Game& game = s.games[hit.a];
             std::wstring listed = ListedExe(game, apps);
@@ -1124,7 +1143,10 @@ void OnClick(const Hit& hit) {
         break;
     case HitRemove: {
         std::vector<core::App> others = OtherPrograms(apps);
-        if (hit.a < (int)others.size()) host::Disable(others[hit.a].exe);
+        if (hit.a < (int)others.size()) {
+            host::SetOverlay(others[hit.a].exe, false);   // its switch goes with the row
+            host::Disable(others[hit.a].exe);
+        }
         break;
     }
     case HitButton:

@@ -59,10 +59,10 @@ void CheckUpdates();
 void InstallUpdate();
 void SetAutoUpdate(bool on);
 
-bool OverlayOn();
-void SetOverlay(bool on);
+bool OverlayOn(const std::wstring& exe);
+void SetOverlay(const std::wstring& exe, bool on);
 std::wstring OverlayCommand();            // the command that lets it be read, "" if none is needed
-std::wstring OverlayNote();               // why the live rate cannot be read, "" if it can (or the overlay is off)
+std::wstring OverlayNote();               // why the live rate cannot be read, "" if it can (or no overlay is on)
 bool NotifyOn();
 void SetNotify(bool on);
 void OpenLog();

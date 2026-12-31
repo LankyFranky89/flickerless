@@ -425,11 +425,16 @@ std::wstring NameOrExe(const std::wstring& exe) {
 
 std::wstring FloorShortText(const core::Floor& floor);
 
-// The overlay: shown while a listed game (or the flicker test) is in front and the overlay is
-// switched on, with that screen's live refresh rate and whether flicker is reduced. The vsync events are only read while it
-// shows.
+bool OverlayOnFor(const std::wstring& exe) {
+    const auto& exes = g.config.overlayExes;
+    return !exe.empty() && std::find(exes.begin(), exes.end(), exe) != exes.end();
+}
+
+// The overlay: shown while a program it is switched on for is in front, also one whose fix is
+// off, with that screen's live refresh rate and whether flicker is reduced. The vsync events
+// are only read while it shows.
 void UpdateOverlay(bool show) {
-    show = show && g.config.overlay && !g.focusedDevice.empty();
+    show = show && !g.focusedDevice.empty();
     if (!show) {
         if (overlay::Visible()) {
             overlay::Hide();
@@ -452,6 +457,8 @@ void UpdateOverlay(bool show) {
     } else if (g_trayState == TrayState::Warning) {
         dot = overlay::Dot::Orange;
         note = L"not reducing flicker";
+    } else if (!g.listedNow) {
+        note = L"flicker reduction off";
     }
     switch (vsync::Current()) {
     case vsync::State::Running: {
@@ -715,11 +722,12 @@ void UpdateState() {
     const core::App* app = g.config.FindApp(g.focusedExe);
     // the flicker test in front, with its fix on, counts as a listed program with its own floor
     bool testing = g.testWindow && g.focusedWindow == g.testWindow;
-    LookAgainForVrr(app || testing);
+    bool overlay = OverlayOnFor(g.focusedExe);
+    LookAgainForVrr(app || testing || overlay);
     // a screen switched off in the Monitors tab: nothing is done for what is on it
-    bool screenOff = (app || testing) && ScreenOff(g.focusedDevice);
+    bool screenOff = (app || testing || overlay) && ScreenOff(g.focusedDevice);
     // and only screens with G-SYNC are worked on
-    bool noVrrScreen = (app || testing) && !screenOff && !AmdFixOn() && ScreenWithoutVrr(g.focusedDevice);
+    bool noVrrScreen = (app || testing || overlay) && !screenOff && !AmdFixOn() && ScreenWithoutVrr(g.focusedDevice);
     screenOff = screenOff || noVrrScreen;
     bool listed = (app != nullptr || (testing && g.testFix)) && !screenOff;
     g.listedNow = listed;
@@ -736,7 +744,7 @@ void UpdateState() {
     if (AmdFixOn()) DriveHold(g.amdHold, listed, AmdEngage, AmdRelease);
 
     std::wstring status = StatusText(testing ? L"flicker test" : g.focusedExe, listed);
-    if (screenOff)
+    if (screenOff && (app || testing))
         status = (testing ? std::wstring(L"flicker test") : g.focusedExe) +
                  (noVrrScreen ? L": listed, but its screen has no G-SYNC, so it is left alone"
                               : L": listed, but its screen is switched off in Monitors");
@@ -754,7 +762,7 @@ void UpdateState() {
     }
     SetTrayState(working ? TrayState::Active : listed && !settling ? TrayState::Warning : TrayState::Idle);
     SetTip(std::wstring(kAppName) + L"\n" + tip);
-    UpdateOverlay((app != nullptr || testing) && !screenOff);
+    UpdateOverlay(overlay && !screenOff);
     if (status != g.lastStatus) {   // one log line per change, to see afterwards what was done when
         g.lastStatus = status;
         Log(L"focus: %ls", status.c_str());
@@ -1500,6 +1508,7 @@ int RunApp() {
     g.config.LoadSettings();
     if (!g.config.hotkeyInFile) g.config.SaveSettings();   // so the hotkey can be found and changed there
     g.config.LoadApps();
+    g.config.MoveOldOverlaySetting();
     RefreshAutostart();   // the exe may have been moved since autostart was switched on
     // apps.txt edited by hand is picked up at once, without polling the file
     g.appsWatch = FindFirstChangeNotificationW(g.config.dirPath.c_str(), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
@@ -1742,11 +1751,14 @@ void SetAutoUpdate(bool on) {
     Log(L"looking for updates once a day: %ls", on ? L"on" : L"off");
 }
 
-bool OverlayOn() { return g.config.overlay; }
-void SetOverlay(bool on) {
-    g.config.overlay = on;
+bool OverlayOn(const std::wstring& exe) { return OverlayOnFor(exe); }
+void SetOverlay(const std::wstring& exe, bool on) {
+    if (exe.empty() || on == OverlayOnFor(exe)) return;
+    auto& exes = g.config.overlayExes;
+    if (on) exes.push_back(exe);
+    else exes.erase(std::remove(exes.begin(), exes.end(), exe), exes.end());
     g.config.SaveSettings();
-    Log(L"overlay: switched %ls", on ? L"on" : L"off");
+    Log(L"overlay: switched %ls for %ls", on ? L"on" : L"off", exe.c_str());
     // A quick try now, so Settings says at once whether Windows lets the rate be read. The
     // events are then only read while the overlay shows.
     if (on && vsync::Current() == vsync::State::Off) {
@@ -1759,10 +1771,10 @@ void SetOverlay(bool on) {
 }
 const wchar_t* const kPermissionCommand = L"Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME";
 std::wstring OverlayCommand() {
-    return g.config.overlay && g.lastVsyncState == vsync::State::NoPermission ? kPermissionCommand : L"";
+    return !g.config.overlayExes.empty() && g.lastVsyncState == vsync::State::NoPermission ? kPermissionCommand : L"";
 }
 std::wstring OverlayNote() {
-    if (!g.config.overlay) return L"";
+    if (g.config.overlayExes.empty()) return L"";
     if (g.lastVsyncState == vsync::State::NoPermission)
         return std::wstring(L"Windows does not let Flickerless read the refresh rate yet, so the overlay says \"no permission\". To "
                             L"allow it, run this once in PowerShell as administrator, then sign out and in again: ") + kPermissionCommand;

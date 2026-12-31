@@ -772,7 +772,7 @@ fi
 if scenario 25; then
 echo "== 25. In-game overlay: the live refresh rate over a listed game"
 reset; cp "$T/nvapi64.dll" "$SYS32/"
-settings "overlay=1"; applist flickertest.exe
+settings "overlayExes=flickertest.exe"; applist flickertest.exe
 tray_with FLICKERLESS_TEST_VSYNC=187
 focus flickertest.exe 3
 check "the overlay showed on the game's screen with the live rate" has "$LOG" "overlay: shown on \\\\.\\DISPLAY1: 187 Hz"
@@ -782,7 +782,7 @@ sleep 1.5
 check "and it was hidden when the game lost focus" has "$LOG" "overlay: hidden"
 stop_tray
 reset; cp "$T/nvapi64.dll" "$SYS32/"
-settings "overlay=1"; applist flickertest.exe
+settings "overlayExes=flickertest.exe"; applist flickertest.exe
 tray_with FLICKERLESS_TEST_VSYNC=denied
 focus flickertest.exe 3
 check "without permission it says so in the overlay" has "$LOG" "overlay: shown on \\\\.\\DISPLAY1: -- Hz"
@@ -792,9 +792,21 @@ reset; cp "$T/nvapi64.dll" "$SYS32/"
 settings ""; applist flickertest.exe
 start_tray
 focus flickertest.exe 3
-check "with the overlay switched off (the default) nothing shows" hasnt "$LOG" "overlay: shown"
+check "with the overlay switched off for it (the default) nothing shows" hasnt "$LOG" "overlay: shown"
 check "and no vsync events are read" hasnt "$LOG" "reading vsync events"
 stop_tray
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings "overlayExes=othertest.exe"; applist flickertest.exe
+tray_with FLICKERLESS_TEST_VSYNC=187
+focus flickertest.exe 3
+check "on for another program only: not over this one" hasnt "$LOG" "overlay: shown"
+focus othertest.exe 3
+check "over a program whose fix is off it shows, and says so" has "$LOG" "overlay: no dot, flicker reduction off"
+stop_tray
+reset; cp "$T/nvapi64.dll" "$SYS32/"
+settings "overlay=1"; applist flickertest.exe chrome.exe
+start_tray; stop_tray
+check "the old switch for all becomes one per listed game, not for browsers" grep -qE "^overlayExes=flickertest.exe.?$" "$APPDATA/settings.ini"
 fi
 
 if scenario 26; then
